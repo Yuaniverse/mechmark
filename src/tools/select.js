@@ -15,9 +15,17 @@ export const tool = {
   onPointerDown(p, env, ev) {
     last = { ...p };
     const hit = env.hitTest(p);
-    if (hit && hit.part === 'handle' && env.selection.has(hit.obj.id)) {
-      drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false };
-      return;
+    if (hit && hit.part === 'handle') {
+      // Endpoint/measurement handles (a, b, extA…) only drag once the object is
+      // ALREADY selected, so a first click just selects and can never re-measure
+      // by accident. The dimension line ('mid') and number ('label') drag on the
+      // first click — that's the lift / pull-out gesture.
+      const direct = env.selection.has(hit.obj.id) || hit.id === 'mid' || hit.id === 'label';
+      if (direct) {
+        if (!env.selection.has(hit.obj.id)) env.selection.set([hit.obj.id]);
+        drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false };
+        return;
+      }
     }
     if (hit) {
       if (ev.shiftKey) {
@@ -70,13 +78,19 @@ export const tool = {
     const hit = env.hitTest(p);
     if (!hit) return;
     const t = env.typeFor(hit.obj.kind);
-    if (hit.part === 'handle') { t.doubleClickHandle?.(hit.obj, hit.id); env.requestRender(); return; }
+    if (hit.part === 'handle') {
+      // A type with no doubleClickHandle keeps the old behaviour (no text edit on
+      // a handle). One that returns false (e.g. dimension line / centered number)
+      // falls through so double-click opens the inline text editor.
+      const handled = t.doubleClickHandle ? t.doubleClickHandle(hit.obj, hit.id) : true;
+      if (handled) { env.requestRender(); return; }
+    }
     const ed = t.editText?.(hit.obj);
     if (!ed) return;
     env.scene.commit();
     env.beginTextInput({
       worldPos: ed.pos() || p, fontSize: hit.obj.style.textSize, color: hit.obj.style.color,
-      anchor: hit.obj.kind === 'text' ? 'top' : 'center',
+      anchor: hit.obj.kind === 'text' ? 'top' : 'center', angle: ed.angle || 0,
       multiline: hit.obj.kind === 'leader' || hit.obj.kind === 'text', initial: ed.get(),
       onCommit: (text) => {
         const t = text.trim();

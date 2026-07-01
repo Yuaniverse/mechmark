@@ -107,15 +107,22 @@ export function drawLabel(ctx, { pos, text, angle = 0, fontSize, color, anchor =
 }
 
 // Selection handle: constant screen size (uses env.px). 8px white square,
-// 1.5px accent stroke (README spec).
+// 1.5px accent stroke. Rotation handles (p.kind === 'rotate') render as circles.
 export function drawHandle(ctx, env, p, { active = false } = {}) {
   const s = env.px(8);
   ctx.save();
   ctx.fillStyle = active ? env.accent : '#ffffff';
   ctx.strokeStyle = env.accent;
   ctx.lineWidth = env.px(1.5);
-  ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
-  ctx.strokeRect(p.x - s / 2, p.y - s / 2, s, s);
+  if (p.kind === 'rotate') {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, s / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+    ctx.strokeRect(p.x - s / 2, p.y - s / 2, s, s);
+  }
   ctx.restore();
 }
 
@@ -134,17 +141,49 @@ export function computeDimStage(S, textW, aLen, pad = 6) {
 
 // Draw a complete linear dimension line between a and b (these are the two
 // points ON the dimension line, i.e. already offset to the dim position).
-// Handles all three degrade stages. labelOverride lets the caller place the
-// number manually (degrade-2 manual drag, FR-DIM-SMALL-2). Returns
-// { stage, labelPos } so callers can store/hit-test the number.
-export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, fontSize, dash = null, labelOverride = null, flip = false }) {
+// Handles all three degrade stages. labelT (offset along the axis from a) lets
+// the caller place the number manually; the line extends collinearly to reach
+// it. Returns { stage, labelPos } so callers can store/hit-test the number.
+export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, fontSize, dash = null, labelT = null, flip = false }) {
   const aLen = arrowLen(lineWidth);
   const S = dist(a, b);
   const dir = norm(sub(b, a));
   const ang = angleOf(dir);
   const textW = text ? measureLabel(ctx, text, fontSize) : 0;
-  const stage = computeDimStage(S, textW, aLen);
   const center = scale(add(a, b), 0.5);
+
+  // Manual label position — the number has been dragged. `labelT` is its offset
+  // ALONG the dimension axis from end a; the number stays ON the dimension line,
+  // and the line extends collinearly to reach it (t<0 / t>S extend past either
+  // end). Arrows stay at the true ends a,b. The line follows the number ACROSS
+  // the axis via `level` (changed while dragging), so no separate leader is ever
+  // needed — the whole dimension travels with the number.
+  if (labelT != null) {
+    const t = labelT;
+    const foot = add(a, scale(dir, t));
+    const ext = aLen * 1.2;
+    if (S >= 2 * aLen + 4) {
+      // Arrows fit between the extension lines; line spans out to reach the number.
+      strokePath(ctx, [add(a, scale(dir, Math.min(0, t))), add(a, scale(dir, Math.max(S, t)))], { color, width: lineWidth, dash });
+      if (flip) { // face-to-face: arrows point inward toward each other
+        drawIsoArrow(ctx, a, ang, aLen, color);
+        drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
+      } else {    // back-to-back (default): arrows point outward toward the extension lines
+        drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color);
+        drawIsoArrow(ctx, b, ang, aLen, color);
+      }
+    } else {
+      // Small dimension: arrows flip OUTSIDE the extension lines (pointing
+      // inward), like the auto small-size degrade; line still runs out to the number.
+      strokePath(ctx, [add(a, scale(dir, Math.min(-ext, t))), add(a, scale(dir, Math.max(S + ext, t)))], { color, width: lineWidth, dash });
+      drawIsoArrow(ctx, a, ang, aLen, color);                // at a, pointing inward (+dir)
+      drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
+    }
+    if (text) drawLabel(ctx, { pos: foot, text, angle: ang, fontSize, color });
+    return { stage: 'manual', labelPos: foot };
+  }
+
+  const stage = computeDimStage(S, textW, aLen);
 
   if (stage === 'normal') {
     strokePath(ctx, [a, b], { color, width: lineWidth, dash });
@@ -164,7 +203,7 @@ export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, font
     // In degrade-2 the number doesn't fit between the lines, so carry it beyond
     // the b end COLLINEAR with the dimension line (standard CAD) and run the
     // line just under the number so everything stays on one straight line.
-    const bOut = (stage === 'degrade2' && !labelOverride)
+    const bOut = stage === 'degrade2'
       ? add(b, scale(dir, ext + numGap + textW + 2))
       : add(b, scale(dir, ext));
     strokePath(ctx, [aOut, bOut], { color, width: lineWidth, dash });
@@ -172,8 +211,8 @@ export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, font
     drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
   }
 
-  let labelPos = labelOverride || center;
-  if (!labelOverride && stage === 'degrade2') {
+  let labelPos = center;
+  if (stage === 'degrade2') {
     // number centred just past the b end, aligned with the dimension line
     labelPos = add(b, scale(dir, ext + numGap + textW / 2));
   }

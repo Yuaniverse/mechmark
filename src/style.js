@@ -13,10 +13,11 @@ export const current = {
   textSize: 15,
   color: '#E5342B',  // stroke / line / border colour
   lineStyle: 'solid', // 'solid' | 'dashed'
+  arrowEnds: 'one',   // 'one' | 'both' — arrow tool only
   fillColor: null,    // shape fill: null = no fill (rect/ellipse only)
   fillAlpha: 1,       // fill opacity — opaque by default (PowerPoint-like)
   hlColor: '#FACC15', // highlighter default colour (yellow) — its own remembered style
-  hlWidth: 5,         // highlighter default stroke width
+  hlWidth: 15,        // highlighter default stroke width
 };
 
 export const RANGE = {
@@ -56,6 +57,7 @@ export function snapshot(isDimension = false) {
     textSize: current.textSize,
     color: current.color,
     lineStyle: current.lineStyle,
+    arrowEnds: current.arrowEnds,
     fillColor: current.fillColor,
     fillAlpha: current.fillAlpha,
   };

@@ -28,7 +28,7 @@
 //
 // Robust to multiple overlays open across monitors: a single in-flight session
 // owns all active overlays; the first commit/cancel wins and hides the rest.
-import { BrowserWindow, desktopCapturer, ipcMain, screen, nativeImage } from 'electron';
+import { BrowserWindow, clipboard, desktopCapturer, ipcMain, screen, nativeImage } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -323,6 +323,7 @@ function commitSelection(rec, rect) {
   if (dw <= 0 || dh <= 0) { endSession(); return; }
 
   const cropped = shot.image.crop({ x: dx, y: dy, width: dw, height: dh });
+  clipboard.writeImage(cropped);
   const dataUrl = cropped.toDataURL();
 
   // Deliver before teardown so the renderer is guaranteed the message.

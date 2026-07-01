@@ -57,6 +57,12 @@ export const type = {
 let st = null;
 const reset = () => { st = null; };
 
+function makeObj(a, b, shift) {
+  let w = b.x - a.x, h = b.y - a.y;
+  if (shift) { const s = Math.max(Math.abs(w), Math.abs(h)); w = Math.sign(w) * s; h = Math.sign(h) * s; }
+  return { kind: 'rect', style: style.snapshot(false), x: a.x, y: a.y, w, h };
+}
+
 export const tool = {
   reset,
   onPointerDown(p) { st = { a: { ...p }, b: { ...p } }; },
@@ -64,14 +70,14 @@ export const tool = {
   onPointerUp(p, env) {
     if (!st) return;
     st.b = { ...p };
-    const o = { kind: 'rect', style: style.snapshot(false), x: st.a.x, y: st.a.y, w: st.b.x - st.a.x, h: st.b.y - st.a.y };
+    const o = makeObj(st.a, st.b, env.shiftDown);
     reset();
     if (Math.abs(o.w) >= env.px(3) && Math.abs(o.h) >= env.px(3)) env.addObject(o);
   },
   onKeyDown(ev) { if (ev.key === 'Escape' && st) { reset(); return true; } return false; },
-  drawPreview(ctx) {
+  drawPreview(ctx, env) {
     if (!st) return;
-    render(ctx, { style: style.snapshot(false), x: st.a.x, y: st.a.y, w: st.b.x - st.a.x, h: st.b.y - st.a.y });
+    render(ctx, makeObj(st.a, st.b, env.shiftDown));
   },
 };
 

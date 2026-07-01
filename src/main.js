@@ -9,9 +9,8 @@ import { copyToClipboard, savePNG, loadImageInto } from './io.js';
 // Core (built first). Fan-out leaf tools are appended here as they land.
 import selectMod from './tools/select.js';
 import linearMod from './tools/linear.js';
-import chainMod from './tools/chain.js';
 
-const MODULES = [selectMod, linearMod, chainMod];
+const MODULES = [selectMod, linearMod];
 // Fan-out modules (angle, radius, diameter, leader, arrow, rect, ellipse, text)
 // self-register on import; this stays in sync via dynamic discovery below.
 async function loadOptional(paths) {
@@ -21,7 +20,7 @@ async function loadOptional(paths) {
   }
 }
 
-const RAIL_ORDER = ['select', 'crop', 'linear', 'chain', 'angle', 'radius', 'diameter', 'leader', 'line', 'arrow', 'rect', 'ellipse', 'text', 'pen', 'highlighter', 'balloon'];
+const RAIL_ORDER = ['select', 'crop', 'linear', 'angle', 'radius', 'diameter', 'leader', 'line', 'arrow', 'rect', 'ellipse', 'text', 'pen', 'highlighter', 'balloon'];
 
 await loadOptional([
   './tools/angle.js', './tools/radius.js', './tools/diameter.js', './tools/leader.js',
@@ -47,7 +46,14 @@ const ui = {
   setZoom: (pct) => { document.getElementById('zoom-val').textContent = `${pct}%`; },
   onToolChange: (id) => {
     document.querySelectorAll('.tool-btn').forEach((b) => b.classList.toggle('active', b.dataset.tool === id));
-    tools.get('linear').tool.chain = (id === 'chain'); // chain mode only while the 連續標尺 tool is active
+    const chainEl = document.getElementById('chainMode');
+    if (id === 'linear') {
+      chainEl.style.display = '';
+    } else {
+      chainEl.style.display = 'none';
+      tools.get('linear').tool.chain = false;
+      chainEl.querySelectorAll('.seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.chainmode === 'single'));
+    }
     if (!app.selection.size) reflectStyleBar(null); // width display is tool-contextual
   },
   onSelectionChange: (objs) => { reflectStyleBar(objs[0]); },
@@ -112,7 +118,17 @@ function reflectStyleBar(sel) {
     sw.classList.toggle('active', on);
     if (on) sw.style.color = activeColor;
   });
-  document.querySelectorAll('.seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === s.lineStyle));
+  document.querySelectorAll('#lineStyle .seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === s.lineStyle));
+  const isArrowCtx = app.activeToolId === 'arrow' ||
+    [...app.selection].some((id) => scene.byId(id)?.kind === 'arrow');
+  const arrowEndsEl = document.getElementById('arrowEnds');
+  arrowEndsEl.style.display = isArrowCtx ? '' : 'none';
+  if (isArrowCtx) {
+    const endsVal = (s.arrowEnds) || 'one';
+    arrowEndsEl.querySelectorAll('.seg-cell').forEach((c) =>
+      c.classList.toggle('active', c.dataset.arrowends === endsVal)
+    );
+  }
   const curFill = (sel ? s.fillColor : style.current.fillColor) || 'none';
   document.querySelectorAll('.fillswatch').forEach((sw) => {
     const v = sw.dataset.fill;
@@ -188,6 +204,15 @@ document.getElementById('lineStyle').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
   applyStyle('lineStyle', c.dataset.linestyle);
 });
+document.getElementById('chainMode').addEventListener('click', (e) => {
+  const c = e.target.closest('.seg-cell'); if (!c) return;
+  tools.get('linear').tool.chain = (c.dataset.chainmode === 'chain');
+  document.querySelectorAll('#chainMode .seg-cell').forEach((cell) => cell.classList.toggle('active', cell.dataset.chainmode === c.dataset.chainmode));
+});
+document.getElementById('arrowEnds').addEventListener('click', (e) => {
+  const c = e.target.closest('.seg-cell'); if (!c) return;
+  applyStyle('arrowEnds', c.dataset.arrowends);
+});
 document.getElementById('fills').addEventListener('click', (e) => {
   const sw = e.target.closest('.fillswatch'); if (!sw) return;
   applyStyle('fillColor', sw.dataset.fill === 'none' ? null : sw.dataset.fill);
@@ -251,7 +276,7 @@ document.getElementById('zoom-in').addEventListener('click', () => app.setZoom(a
 document.getElementById('zoom-out').addEventListener('click', () => app.setZoom(app.view.zoom / 1.2));
 
 // ===== Inline text editor =====
-function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommit, onCancel, prefill, caret, anchor, env }) {
+function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommit, onCancel, prefill, caret, anchor, angle, env }) {
   endTextInput();
   const el = document.getElementById(multiline ? 'inline-textarea' : 'inline-input');
   const screen = (env || app.env).toScreen(worldPos);
@@ -261,7 +286,9 @@ function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommi
   el.style.top = screen.y + 'px';
   // 'top' (free text): editor top-centre sits at the click, text grows downward
   // and is centre-aligned — matches where the committed text renders (#3).
-  el.style.transform = anchor === 'top' ? 'translate(-50%, 0)' : 'translate(-50%,-50%)';
+  const rot = angle ? ` rotate(${angle * 180 / Math.PI}deg)` : '';
+  el.style.transform = (anchor === 'top' ? 'translate(-50%, 0)' : 'translate(-50%,-50%)') + rot;
+  el.style.transformOrigin = anchor === 'top' ? 'center top' : 'center center';
   el.style.textAlign = anchor === 'top' ? 'center' : 'left';
   el.style.font = `${(fontSize || 15) * app.view.zoom}px 'IBM Plex Sans', sans-serif`;
   el.style.color = color || '#E5342B';

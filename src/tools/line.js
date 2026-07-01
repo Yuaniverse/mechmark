@@ -1,6 +1,6 @@
 // ===== Straight line mark =====
 // PowerPoint-style: drag from start to end. Hold Shift while dragging (or while
-// dragging an endpoint) to constrain to 15° increments — pure H/V "正交" plus
+// dragging an endpoint) to constrain to 45° increments — pure H/V "正交" plus
 // the 45° diagonals. A line is an arrow without the arrowhead.
 
 import { dist, distToSegment, snapAngle } from '../geom.js';
@@ -26,7 +26,7 @@ export const type = {
   moveHandle(o, id, p, env) {
     // Shift constrains the dragged endpoint relative to the fixed one (#1).
     const fixed = id === 'a' ? o.b : o.a;
-    o[id] = env?.shiftDown ? snapAngle(fixed, p) : { x: p.x, y: p.y };
+    o[id] = env?.shiftDown ? snapAngle(fixed, p, 45) : { x: p.x, y: p.y };
   },
   translate(o, dx, dy) { o.a = { x: o.a.x + dx, y: o.a.y + dy }; o.b = { x: o.b.x + dx, y: o.b.y + dy }; },
 };
@@ -34,7 +34,7 @@ export const type = {
 let st = null;
 const reset = () => { st = null; };
 
-const endPoint = (env, p) => (env.shiftDown ? snapAngle(st.a, p) : { ...p });
+const endPoint = (env, p) => (env.shiftDown ? snapAngle(st.a, p, 45) : { ...p });
 
 export const tool = {
   reset,
