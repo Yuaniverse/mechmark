@@ -22,6 +22,7 @@
   <symbol id="ic-leader" viewBox="0 0 24 24"><path d="M4 19 L11 12 L20 12"></path><path d="M4 19 L8 18 M4 19 L5.5 15.2"></path></symbol>
   <symbol id="ic-line" viewBox="0 0 24 24"><path d="M4 20 L20 4"></path></symbol>
   <symbol id="ic-crop" viewBox="0 0 24 24"><path d="M7 2 V16 a1 1 0 0 0 1 1 H21 M2 7 H16 a1 1 0 0 0 1 1 V22"></path></symbol>
+  <symbol id="ic-bgremove" viewBox="0 0 24 24"><path d="M4 20 L12 12"></path><path d="M13.5 10.5 L15 9"></path><path d="M18 3 v4 M16 5 h4"></path><path d="M20.5 10 v3 M19 11.5 h3"></path><path d="M13 2.5 v3 M11.5 4 h3"></path></symbol>
   <symbol id="ic-arrow" viewBox="0 0 24 24"><path d="M5 19 L19 5"></path><path d="M19 5 L12.5 6 M19 5 L18 11.5"></path></symbol>
   <symbol id="ic-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"></rect></symbol>
   <symbol id="ic-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"></circle></symbol>
@@ -149,6 +150,13 @@
       <textarea id="inline-textarea" class="inline-input inline-textarea" hidden></textarea>
       <!-- structured feature-control-frame editor overlay -->
       <div id="fcf-editor" class="fcf-editor" hidden></div>
+      <!-- floating background-removal panel (bgremove tool only) -->
+      <div class="bg-panel" id="bg-panel" hidden>
+        <button id="bg-auto">自動去背</button>
+        <label>容差 <input type="range" id="bg-tol" min="4" max="96" value="28"><span id="bg-tol-val">28</span></label>
+        <button id="bg-apply" hidden>套用</button>
+        <button id="bg-cancel" hidden>取消</button>
+      </div>
       <!-- floating zoom -->
       <div class="zoom">
         <button class="zoom-btn" id="zoom-out">−</button>

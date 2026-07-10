@@ -25,9 +25,10 @@ await loadOptional([
   './tools/angle.js', './tools/radius.js', './tools/diameter.js', './tools/leader.js',
   './tools/fcf.js', './tools/datum.js',
   './tools/line.js', './tools/arrow.js', './tools/rect.js', './tools/ellipse.js', './tools/text.js',
-  './tools/pen.js', './tools/highlighter.js', './tools/balloon.js', './tools/crop.js',
+  './tools/pen.js', './tools/highlighter.js', './tools/balloon.js', './tools/crop.js', './tools/bgremove.js',
 ]);
 for (const m of MODULES) register(m);
+const bgApi = MODULES.find((m) => m.id === 'bgremove')?.api ?? null;
 
 // Show the running version in the title bar, read straight from package.json
 // (served at the repo root by both the dev server and the app:// protocol) so
@@ -69,6 +70,8 @@ const ui = {
     syncCombosForTool(id); // reflect the active tool on the combo (flyout) buttons
     if (!app.selection.size) reflectStyleBar(null); // width display is tool-contextual
     updateStatusHint(id);
+    const bp = document.getElementById('bg-panel');
+    if (bp) bp.hidden = id !== 'bgremove';
   },
   onSelectionChange: (objs) => { reflectStyleBar(objs[0]); },
   beginTextInput: (opts) => beginTextInput(opts),
@@ -112,7 +115,7 @@ const activeFace = (c) => c.faces.find((f) => f.key === comboState[c.id]) || c.f
 
 // Explicit rail order; '---' inserts a divider. Combo ids stand in for their group.
 const RAIL_LAYOUT = [
-  'select', 'crop', '---',
+  'select', 'crop', 'bgremove', '---',
   'linear', 'angle', 'circle', 'gdt', 'annot', '---',
   'line', 'arrow', 'rect', 'ellipse', 'pen', 'highlighter', 'balloon',
 ];
@@ -435,14 +438,21 @@ reflectStyleBar(null);
 style.onChange(() => { if (!app.selection.size) reflectStyleBar(null); });
 
 // ===== Right cluster =====
-document.getElementById('btn-undo').addEventListener('click', () => { scene.undo(); app.requestRender(); });
-document.getElementById('btn-redo').addEventListener('click', () => { scene.redo(); app.requestRender(); });
+document.getElementById('btn-undo').addEventListener('click', () => {
+  if (bgApi?.cancelPreview()) { app.requestRender(); return; }
+  scene.undo(); app.requestRender();
+});
+document.getElementById('btn-redo').addEventListener('click', () => {
+  if (bgApi?.cancelPreview()) { app.requestRender(); return; }
+  scene.redo(); app.requestRender();
+});
 function syncUndoRedoButtons() {
   document.getElementById('btn-undo').disabled = !scene.canUndo;
   document.getElementById('btn-redo').disabled = !scene.canRedo;
 }
 scene.onChange(syncUndoRedoButtons);
 syncUndoRedoButtons();
+bgApi?.mountPanel({ app, scene, toast });
 document.getElementById('btn-clear').addEventListener('click', () => {
   if (!scene.objects.length) return;
   const n = scene.objects.length;
@@ -501,6 +511,7 @@ const DEFAULT_HINT = '按住 Shift：暫時切換正交鎖定（開↔關）';
 const TOOL_HINTS = {
   select: '點擊選取、拖曳移動；Delete 刪除、Ctrl+D 複製',
   crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
+  bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消',
   linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置 → 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
   angle: '依序點兩條邊共 4 點 → 移動設定圓弧半徑 → 點擊鎖定 → 輸入角度',
   radius: '點圓周上 3 點定圓 → 輸入半徑',
@@ -711,10 +722,14 @@ document.addEventListener('keydown', (e) => {
   if (activeEditor || fcfEditor.isOpen()) return; // editor owns the keyboard
   if (e.key === 'F8') { e.preventDefault(); toggleOrtho(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-    e.preventDefault(); e.shiftKey ? scene.redo() : scene.undo(); app.requestRender(); return;
+    e.preventDefault();
+    if (bgApi?.cancelPreview()) { app.requestRender(); return; }
+    e.shiftKey ? scene.redo() : scene.undo(); app.requestRender(); return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-    e.preventDefault(); scene.redo(); app.requestRender(); return;
+    e.preventDefault();
+    if (bgApi?.cancelPreview()) { app.requestRender(); return; }
+    scene.redo(); app.requestRender(); return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault(); savePNG(scene, currentFilename()); toast('已儲存 PNG'); return;

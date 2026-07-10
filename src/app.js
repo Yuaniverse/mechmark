@@ -164,6 +164,12 @@ export class App {
 
     // base image
     if (this.scene.baseImage) {
+      if (this.scene.imageHasAlpha) {
+        ctx.save();
+        ctx.fillStyle = this._alphaPattern();
+        ctx.fillRect(0, 0, this.scene.imageSize.w, this.scene.imageSize.h);
+        ctx.restore();
+      }
       ctx.drawImage(this.scene.baseImage, 0, 0, this.scene.imageSize.w, this.scene.imageSize.h);
     }
 
@@ -188,6 +194,22 @@ export class App {
     if (this._hoverCanvas) this.tool?.drawCursor?.(ctx, this.cursor, this.env);
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+  }
+
+  // Checkerboard pattern used to visualise transparent regions of a
+  // background-removed base image. Built once and cached on the instance.
+  _alphaPattern() {
+    if (this._alphaPatternCache) return this._alphaPatternCache;
+    const tile = document.createElement('canvas');
+    tile.width = 16; tile.height = 16;
+    const tctx = tile.getContext('2d');
+    tctx.fillStyle = '#ffffff';
+    tctx.fillRect(0, 0, 16, 16);
+    tctx.fillStyle = '#e5e7eb';
+    tctx.fillRect(0, 0, 8, 8);
+    tctx.fillRect(8, 8, 8, 8);
+    this._alphaPatternCache = this.ctx.createPattern(tile, 'repeat');
+    return this._alphaPatternCache;
   }
 
   _drawGrid(ctx, W, H) {

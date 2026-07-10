@@ -163,11 +163,20 @@ body {
 .body { flex: 1; display: flex; min-height: 0; }
 
 .rail {
-  width: 58px; flex: none; background: var(--chrome-bg);
+  /* Width is intentionally auto (content-driven), not a fixed value: with
+     flex-flow: column wrap below, the rail should hug exactly 1 column's
+     width (padding + button = 58px, matching the previous fixed width) when
+     everything fits vertically, and exactly 2 columns' width when it has to
+     wrap — never more, never less. Height is bound to the full body height
+     (both explicitly and via the parent's default flex stretch) so wrapping
+     has a definite main-axis size to overflow against. */
+  width: auto; height: 100%; flex: none; background: var(--chrome-bg);
   border-right: 1px solid var(--border);
-  display: flex; flex-direction: column; align-items: center;
-  padding: 10px 0; gap: 5px;
-  /* Short windows must never clip tools — scroll the rail instead. */
+  display: flex; flex-direction: column; flex-wrap: wrap; align-content: flex-start; align-items: center;
+  padding: 10px 8px; gap: 5px;
+  /* Short windows must never clip tools — wrap the rail into a 2nd column
+     first (see @media tiers below + flex-wrap above); scrolling is only a
+     last-resort fallback if even 2 columns can't fit. */
   min-height: 0; overflow-y: auto; overflow-x: hidden;
   scrollbar-width: thin; scrollbar-color: var(--control-border) transparent;
 }
@@ -197,7 +206,11 @@ body {
   .tool-btn { height: 40px; }
 }
 @media (max-height: 800px) {
-  .rail { gap: 3px; padding: 6px 0; }
+  /* Horizontal padding must stay non-zero (not 0) here: with the rail's width
+     now auto/content-driven (see .rail above), 0 horizontal padding would
+     shrink the rail to exactly the button width, losing the outer breathing
+     room the fixed-58px rail used to have at this tier. */
+  .rail { gap: 3px; padding: 6px 8px; }
   .tool-btn { width: 42px; height: 38px; }
 }
 @media (max-height: 680px) {
@@ -311,6 +324,27 @@ body {
 .zoom-btn { width: 26px; height: 24px; display: flex; align-items: center; justify-content: center; color: var(--text-muted-1); font-size: 15px; border: none; background: none; cursor: pointer; border-radius: 5px; }
 .zoom-btn:hover { background: var(--control-bg); }
 .zoom-val { padding: 0 6px; color: var(--text-secondary); font-size: 12px; font-family: var(--font-mono); }
+
+/* ===== Background-removal floating panel (bgremove tool) ===== */
+.bg-panel {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 20;
+  display: flex; gap: 10px; align-items: center;
+  background: #ffffffcc; border: 1px solid var(--border);
+  border-radius: 10px; padding: 7px 12px; backdrop-filter: blur(4px);
+  box-shadow: 0 4px 16px rgba(31, 36, 48, 0.1);
+  font-size: 12.5px; color: var(--text-secondary);
+}
+.bg-panel[hidden] { display: none; }
+.bg-panel button {
+  height: 30px; padding: 0 12px; border-radius: 7px; font-size: 13px; font-weight: 500;
+  cursor: pointer; border: 1px solid var(--control-border); background: var(--control-bg); color: var(--text-secondary);
+}
+.bg-panel button:hover { background: #eef0f3; }
+.bg-panel #bg-apply { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.bg-panel #bg-apply:hover { background: #453dc9; }
+.bg-panel label { display: flex; align-items: center; gap: 6px; }
+.bg-panel input[type="range"] { width: 140px; }
+.bg-panel span { font-family: var(--font-mono); min-width: 2ch; text-align: right; }
 
 .drop-hint {
   position: absolute; inset: 0; display: flex; flex-direction: column;

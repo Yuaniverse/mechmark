@@ -30,7 +30,7 @@ function doCrop(env, r) {
 
   scene.commit(); // snapshot original image + object positions for undo
   for (const o of scene.objects) env.typeFor(o.kind)?.translate?.(o, -x, -y);
-  scene.setImage(cv, cw, ch);
+  scene.setImage(cv, cw, ch, scene.imageHasAlpha);
   // The old world point (x, y) is now the origin — shift pan so the kept region
   // doesn't jump on screen.
   env.view.panX += x * env.zoom;

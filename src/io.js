@@ -34,7 +34,9 @@ export function renderToCanvas(scene, { scale = 2, pad = 24 } = {}) {
   const ctx = cv.getContext('2d');
   ctx.setTransform(scale, 0, 0, scale, ox * scale, oy * scale);
   // White backdrop covers the whole output (incl. any margin outside the image).
-  ctx.fillStyle = '#ffffff'; ctx.fillRect(minX, minY, w, h);
+  // Skipped when the base image carries transparency (background removed) so
+  // the exported PNG keeps its alpha channel.
+  if (!scene.imageHasAlpha) { ctx.fillStyle = '#ffffff'; ctx.fillRect(minX, minY, w, h); }
   if (scene.baseImage) ctx.drawImage(scene.baseImage, 0, 0, scene.imageSize.w, scene.imageSize.h);
 
   const env = {

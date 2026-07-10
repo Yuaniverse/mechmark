@@ -10,6 +10,7 @@ export class Scene {
     this.objects = [];
     this.baseImage = null;   // HTMLImage/Canvas of the captured screenshot
     this.imageSize = null;   // { w, h } in world px
+    this.imageHasAlpha = false; // true if baseImage carries transparency (background removed)
     this._undo = [];
     this._redo = [];
     this._onChange = new Set();
@@ -23,11 +24,12 @@ export class Scene {
 
   // Snapshot = object list (serialised) + base image (by reference) + its size,
   // so undo/redo also restores the captured screenshot — not just annotations.
-  _snapshot() { return { objs: JSON.stringify(this.objects), image: this.baseImage, size: this.imageSize }; }
+  _snapshot() { return { objs: JSON.stringify(this.objects), image: this.baseImage, size: this.imageSize, alpha: this.imageHasAlpha }; }
   _restore(snap) {
     this.objects = JSON.parse(snap.objs);
     this.baseImage = snap.image;
     this.imageSize = snap.size;
+    this.imageHasAlpha = !!snap.alpha;
     this._emit();
   }
 
@@ -72,9 +74,10 @@ export class Scene {
     this._emit();
   }
 
-  setImage(img, w, h) {
+  setImage(img, w, h, hasAlpha = false) {
     this.baseImage = img;
     this.imageSize = { w, h };
+    this.imageHasAlpha = hasAlpha;
     this._emit();
   }
 }
