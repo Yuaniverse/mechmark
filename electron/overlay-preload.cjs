@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('overlayHost', {
     ipcRenderer.send('overlay:ready');
   },
   // main -> renderer: arm this overlay with its screenshot for a new capture.
-  //   payload = { dataUrl, width, height, scaleFactor }
+  //   payload = { shotUrl, width, height, scaleFactor }
   onArm(cb) {
     ipcRenderer.on('overlay:arm', (_e, shot) => cb(shot));
   },

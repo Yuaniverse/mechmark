@@ -4,10 +4,25 @@
 // through the registry (typeFor → hitTest / handles / moveHandle / translate).
 
 import { bboxOf, bboxIntersects } from '../geom.js';
+import { snapTranslate, drawGuides } from '../snap.js';
 
 let drag = null;     // { kind:'move'|'handle'|'marquee', ... }
 let last = null;     // last world point
 const reset = () => { drag = null; last = null; };
+
+// Combined bounding box of the selection, in CURRENT (pre-this-step) world
+// coords — used as the mover for translate-snap.
+function selectionBounds(ids, env) {
+  const boxes = ids.map((id) => {
+    const o = env.scene.byId(id);
+    return o && env.typeFor(o.kind)?.bounds?.(o);
+  }).filter(Boolean);
+  if (!boxes.length) return null;
+  return {
+    minX: Math.min(...boxes.map((b) => b.minX)), minY: Math.min(...boxes.map((b) => b.minY)),
+    maxX: Math.max(...boxes.map((b) => b.maxX)), maxY: Math.max(...boxes.map((b) => b.maxY)),
+  };
+}
 
 export const tool = {
   reset,
@@ -46,16 +61,32 @@ export const tool = {
     drag = { kind: 'marquee', start: { ...p }, cur: { ...p } };
   },
 
-  onPointerMove(p, env) {
+  onPointerMove(p, env, ev) {
     if (!drag) return;
     if (drag.kind === 'marquee') { drag.cur = { ...p }; return; }
-    const dx = p.x - last.x, dy = p.y - last.y;
+    let dx = p.x - last.x, dy = p.y - last.y;
     last = { ...p };
     if (!drag.committed) { env.scene.commit(); drag.committed = true; }
     if (drag.kind === 'handle') {
-      env.typeFor(drag.obj.kind).moveHandle?.(drag.obj, drag.id, p, env);
+      const t = env.typeFor(drag.obj.kind);
+      // Magnetic snap to align with sibling dimensions (Alt held = off).
+      if (!ev?.altKey && t.snapHandle) {
+        const r = t.snapHandle(drag.obj, drag.id, p, env);
+        p = r.p; drag.guides = r.guides;
+      } else { drag.guides = null; }
+      t.moveHandle?.(drag.obj, drag.id, p, env);
     } else {
-      for (const id of env.selection.list()) {
+      const ids = env.selection.list();
+      // Magnetic edge/center snap for the whole dragged selection (Alt held =
+      // off), same convention as the handle-drag snap above.
+      if (!ev?.altKey) {
+        const bounds = selectionBounds(ids, env);
+        if (bounds) {
+          const r = snapTranslate(bounds, dx, dy, env, { excludeIds: env.selection.ids });
+          dx = r.dx; dy = r.dy; drag.guides = r.guides;
+        }
+      } else { drag.guides = null; }
+      for (const id of ids) {
         const o = env.scene.byId(id);
         env.typeFor(o.kind).translate?.(o, dx, dy);
       }
@@ -85,6 +116,7 @@ export const tool = {
       const handled = t.doubleClickHandle ? t.doubleClickHandle(hit.obj, hit.id) : true;
       if (handled) { env.requestRender(); return; }
     }
+    if (t.beginEdit) { t.beginEdit(hit.obj, env); return; }
     const ed = t.editText?.(hit.obj);
     if (!ed) return;
     env.scene.commit();
@@ -116,6 +148,8 @@ export const tool = {
       ctx.strokeRect(x, y, Math.abs(cur.x - start.x), Math.abs(cur.y - start.y));
       ctx.restore();
     }
+    // Magnetic-snap alignment guides (set by snapHandle/snapTranslate above).
+    drawGuides(ctx, env, drag?.guides);
   },
 };
 

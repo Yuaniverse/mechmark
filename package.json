@@ -1,6 +1,6 @@
 {
   "name": "mechmark",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "MechMark — engineering screenshot annotation tool for mechanical engineers",
   "private": true,
   "type": "module",
@@ -14,16 +14,32 @@
   "build": {
     "appId": "com.mechmark.app",
     "productName": "MechMark",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US",
+      "zh-TW"
+    ],
     "files": [
       "electron/**/*",
       "src/**/*",
+      "vendor/**/*",
       "index.html"
     ],
     "win": {
       "icon": "build/icon.ico",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
@@ -36,7 +52,8 @@
   },
   "devDependencies": {
     "electron": "^31.0.0",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "libheif-js": "^1.19.8"
   },
   "author": "",
   "license": "UNLICENSED"

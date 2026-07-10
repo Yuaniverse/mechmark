@@ -178,7 +178,8 @@
     host.onArm((shot) => {
       if (!shot) { cancel(); return; }
       scaleFactor = shot.scaleFactor || 1;
-      $shot.src = shot.dataUrl;
+      // app://shots/<id> — streamed from main's protocol handler (no base64).
+      $shot.src = shot.shotUrl;
       resetState();
     });
     // main signals capture ended; clear state so the next show starts clean.

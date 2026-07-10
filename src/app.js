@@ -26,6 +26,7 @@ export class App {
     this._space = false;
     this._panning = null;
     this.cursor = { x: 0, y: 0 }; // last world cursor
+    this._hoverCanvas = false; // pointer currently over the canvas
 
     this._raf = 0;
     this.env = this._makeEnv();
@@ -75,6 +76,8 @@ export class App {
       // open the inline text/number editor at a world position.
       beginTextInput: (opts) => self.ui.beginTextInput?.({ ...opts, env: self.env }),
       endTextInput: () => self.ui.endTextInput?.(),
+      // open the structured feature-control-frame editor at a world position.
+      beginFcfEditor: (opts) => self.ui.beginFcfEditor?.({ ...opts, env: self.env }),
       typeFor,
       hitTest: (world, opts) => self.hitTest(world, opts),
       setTool: (id) => self.setTool(id),
@@ -101,7 +104,9 @@ export class App {
     this.tool = tools.get(id).tool;
     this.tool.reset?.();
     this.ui.onToolChange?.(id);
-    document.getElementById('canvas-wrap').classList.toggle('tool-select', id === 'select');
+    const wrap = document.getElementById('canvas-wrap');
+    wrap.classList.toggle('tool-select', id === 'select');
+    wrap.classList.toggle('tool-highlighter', id === 'highlighter');
     this.requestRender();
   }
 
@@ -179,6 +184,9 @@ export class App {
     // active tool preview
     this.tool?.drawPreview?.(ctx, this.env);
 
+    // tool-specific cursor (e.g. highlighter width ring) when hovering
+    if (this._hoverCanvas) this.tool?.drawCursor?.(ctx, this.cursor, this.env);
+
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
@@ -214,9 +222,13 @@ export class App {
       this.requestRender();
     });
 
+    c.addEventListener('pointerenter', () => { this._hoverCanvas = true; this.requestRender(); });
+    c.addEventListener('pointerleave', () => { this._hoverCanvas = false; this.requestRender(); });
+
     c.addEventListener('pointermove', (ev) => {
       const world = wpt(ev);
       this.cursor = world;
+      this._hoverCanvas = true;
       this.ui.setCoords?.(Math.round(world.x), Math.round(world.y));
       if (this._panning) {
         this.view.panX = this._panning.panX + (ev.clientX - this._panning.x);

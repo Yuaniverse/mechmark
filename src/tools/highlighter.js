@@ -80,6 +80,22 @@ export const tool = {
   },
   onKeyDown(ev) { if (ev.key === 'Escape' && st) { reset(); return true; } return false; },
   drawPreview(ctx, env) { if (st) render(ctx, { style: hlSnapshot(), points: st.points }); },
+  // Circular cursor whose radius tracks the highlighter width (world px, so it
+  // scales with zoom exactly like the stroke it will lay down).
+  drawCursor(ctx, pos, env) {
+    const r = Math.max(2, style.current.hlWidth) / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = style.current.hlColor;
+    ctx.globalAlpha = HL_ALPHA * 0.5;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = env.px(1);
+    ctx.strokeStyle = 'rgba(17,24,39,0.55)';
+    ctx.stroke();
+    ctx.restore();
+  },
 };
 
 export default { id: 'highlighter', hotkey: 'h', icon: 'ic-highlighter', label: '螢光筆', group: 3, isDimension: false, tool, type };

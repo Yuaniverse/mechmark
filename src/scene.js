@@ -18,6 +18,9 @@ export class Scene {
   onChange(fn) { this._onChange.add(fn); return () => this._onChange.delete(fn); }
   _emit() { this._onChange.forEach((fn) => fn(this)); }
 
+  get canUndo() { return this._undo.length > 0; }
+  get canRedo() { return this._redo.length > 0; }
+
   // Snapshot = object list (serialised) + base image (by reference) + its size,
   // so undo/redo also restores the captured screenshot — not just annotations.
   _snapshot() { return { objs: JSON.stringify(this.objects), image: this.baseImage, size: this.imageSize }; }

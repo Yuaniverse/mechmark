@@ -2,6 +2,7 @@
 // Drag a bounding box. Solid/dashed via style.dashFor. Outline only.
 
 import { dist, distToSegment } from '../geom.js';
+import { snapPoint, drawGuides } from '../snap.js';
 import * as style from '../style.js';
 
 // Normalized {x,y,w,h} with positive w/h.
@@ -51,6 +52,9 @@ export const type = {
     const fixed = corners(o).find((c) => c.id === opp);
     o.x = fixed.x; o.y = fixed.y; o.w = p.x - fixed.x; o.h = p.y - fixed.y;
   },
+  // Magnetic edge/center snap while resizing a corner (called by select.js
+  // before moveHandle, unless Alt is held) — same convention as linear.js.
+  snapHandle(o, id, p, env) { return snapPoint(p, env, { excludeId: o.id }); },
   translate(o, dx, dy) { o.x += dx; o.y += dy; },
 };
 
@@ -66,10 +70,15 @@ function makeObj(a, b, shift) {
 export const tool = {
   reset,
   onPointerDown(p) { st = { a: { ...p }, b: { ...p } }; },
-  onPointerMove(p) { if (st) st.b = { ...p }; },
-  onPointerUp(p, env) {
+  onPointerMove(p, env, ev) {
     if (!st) return;
-    st.b = { ...p };
+    // Magnetic edge/center snap while dragging out the box (Alt held = off).
+    if (!ev?.altKey) { const r = snapPoint(p, env); st.b = r.p; st.guides = r.guides; }
+    else { st.b = { ...p }; st.guides = null; }
+  },
+  onPointerUp(p, env, ev) {
+    if (!st) return;
+    if (!ev?.altKey) st.b = snapPoint(p, env).p; else st.b = { ...p };
     const o = makeObj(st.a, st.b, env.shiftDown);
     reset();
     if (Math.abs(o.w) >= env.px(3) && Math.abs(o.h) >= env.px(3)) env.addObject(o);
@@ -78,6 +87,7 @@ export const tool = {
   drawPreview(ctx, env) {
     if (!st) return;
     render(ctx, makeObj(st.a, st.b, env.shiftDown));
+    drawGuides(ctx, env, st.guides);
   },
 };
 

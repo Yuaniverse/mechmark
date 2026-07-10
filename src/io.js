@@ -66,8 +66,55 @@ export function savePNG(scene, filename = 'mechmark.png') {
   }, 'image/png');
 }
 
+// ---- HEIC/HEIF decode (Chromium has no native decoder for these) ----
+// The libheif WASM bundle (~1.4 MB, vendor/libheif-bundle.mjs) is only
+// imported the first time a HEIC file is actually opened.
+let heifModulePromise = null;
+function heifModule() {
+  heifModulePromise ??= import('../vendor/libheif-bundle.mjs').then((m) => m.default());
+  return heifModulePromise;
+}
+
+const HEIF_BRANDS = ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'];
+// Sniff the ISO-BMFF ftyp box — drag-drop and fetch often hand us a blob with
+// an empty/generic MIME type, so the declared type alone is not enough.
+async function isHeic(blob) {
+  if (/^image\/hei[cf]/.test(blob.type || '')) return true;
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  if (head.length < 12) return false;
+  const tag = String.fromCharCode(...head.subarray(4, 8));
+  const brand = String.fromCharCode(...head.subarray(8, 12)).trim();
+  return tag === 'ftyp' && HEIF_BRANDS.includes(brand);
+}
+
+// Decode a HEIC blob to a canvas (drawImage-compatible, so it can serve as
+// scene.baseImage directly).
+async function decodeHeic(blob) {
+  const libheif = await heifModule();
+  const decoder = new libheif.HeifDecoder();
+  const images = decoder.decode(new Uint8Array(await blob.arrayBuffer()));
+  if (!images.length) throw new Error('HEIC 解碼失敗');
+  const image = images[0];
+  const w = image.get_width(), h = image.get_height();
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  const imageData = ctx.createImageData(w, h);
+  await new Promise((resolve, reject) => {
+    image.display(imageData, (data) => (data ? resolve() : reject(new Error('HEIC 解碼失敗'))));
+  });
+  ctx.putImageData(imageData, 0, 0);
+  for (const im of images) im.free?.();
+  return cv;
+}
+
 // Load an image File/Blob into the scene as the base capture.
-export function loadImageInto(scene, blob) {
+export async function loadImageInto(scene, blob) {
+  if (await isHeic(blob)) {
+    const cv = await decodeHeic(blob);
+    scene.setImage(cv, cv.width, cv.height);
+    return cv;
+  }
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => { scene.setImage(img, img.naturalWidth, img.naturalHeight); resolve(img); };

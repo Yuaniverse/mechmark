@@ -1,0 +1,19 @@
+# Update Log
+
+## 2026-07-08
+- Highlighter tool now shows a circular cursor sized to the current highlighter width (instead of the generic crosshair), so you can see the stroke's footprint before drawing; the ring scales with both width and zoom since it's drawn in world space.
+- Added GD&T (geometric dimensioning & tolerancing) annotation: a feature control frame tool (形位公差框, hotkey F) and a datum feature symbol tool (基準符號, hotkey M).
+- The FCF is placed with the same 3-click bent-leader gesture as the leader tool, then filled in through a structured popup editor (pick the geometric characteristic, tolerance value, Ø prefix, Ⓜ/Ⓛ modifier, and up to 3 datum references) rather than free text. Press R on a selected frame to hide/show its leader; double-click to reopen the editor.
+- All 14 ISO 1101 / ASME characteristic symbols, the Ⓜ/Ⓛ modifiers, and the datum triangle are drawn as canvas vector paths (not Unicode glyphs), so they render identically on screen and in exported PNGs regardless of installed fonts.
+- Datum symbol: drag from the feature edge to place the letter box (plain click drops it above the anchor); the letter auto-fills the next unused letter (I/O/Q skipped per ASME Y14.5). Placement respects ortho lock.
+- Fixed the position characteristic symbol so its crosshair extends past the circle on all four sides (the correct ⊕), and gave the FCF rail icon the same treatment.
+- Dev server now sends no-cache headers so edits to source files always take effect on reload — previously the browser cached ES modules, silently masking changes during Phase-1 development.
+- Decluttered the left tool rail by merging related tools into flyout "combo" buttons: 半徑/直徑, 形位公差/基準符號, 文字/引線, 線性/連續標尺, and 雙/單箭頭. Clicking the main button activates its last-used sub-tool; a small corner caret opens a flyout to switch. Original hotkeys (D linear, F FCF, M datum, T text, L leader; E toggles single/double arrow) are preserved and keep the combo face in sync.
+- Moved the linear chain-mode and dimension arrow-ends toggles out of the style bar and into the new rail combos.
+- Standardized the hotkey badge to the bottom-left corner on all tool buttons so it never overlaps the combo caret (which owns the bottom-right).
+- Fixed linear/chain dimensions flipping between horizontal and vertical while dragging an endpoint — the axis now stays fixed once the dimension is created.
+- Bumped app version to 0.1.1 and added a version number display in the title bar.
+- Added magnetic edge snapping when drawing, moving, or resizing rectangles — edges snap to nearby shapes' edges (and the screenshot border) within a small pixel tolerance; hold Alt to disable. Center-line snapping was tried and removed per feedback (edge-only).
+
+## 2026-07-06
+- Changed the quick-input "R" glyph button in the style bar to a right-pointing arrow (→).

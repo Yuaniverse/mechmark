@@ -12,6 +12,7 @@ import { drawDimensionLine, drawExtensionLine, measureLabel, arrowLen } from '..
 import * as style from '../style.js';
 
 const GAP = 4, OVER = 7;
+const SNAP = 5; // magnetic snap threshold, in screen px (see type.snapHandle)
 
 // Resolve the two endpoints that sit ON the dimension line.
 function ends(o) {
@@ -47,6 +48,7 @@ function render(ctx, o, env, { selected = false } = {}) {
   const r = drawDimensionLine(ctx, env, {
     a: A, b: B, text: o.text, color: col, lineWidth: lw, fontSize: fs,
     labelT: o.labelT ?? null, flip: !!o.arrowsInside,
+    ends: o.style.dimArrowEnds === 'one' ? (o.arrowEnd || 'b') : 'both',
   });
   o._labelPos = r.labelPos; // cache for hit-testing
 }
@@ -94,8 +96,11 @@ export const type = {
   },
 
   moveHandle(o, id, p, env) {
-    if (id === 'a') { o.a = { ...p }; if (o.axis !== 'aligned') o.axis = chooseAxis(o.a, o.b, true); }
-    else if (id === 'b') { o.b = { ...p }; if (o.axis !== 'aligned') o.axis = chooseAxis(o.a, o.b, true); }
+    // Keep the axis the dimension was created with — dragging an endpoint moves
+    // the measured point but must NOT re-pick horizontal/vertical (that made the
+    // dimension line flip axes mid-drag). Axis is only chosen at creation time.
+    if (id === 'a') { o.a = { ...p }; }
+    else if (id === 'b') { o.b = { ...p }; }
     else if (id === 'mid') { o.level = levelFrom(o.a, o.b, o.axis, p); }
     else if (id === 'label') {
       // Drag the number → the whole dimension follows it: across the axis moves
@@ -116,6 +121,61 @@ export const type = {
     }
   },
 
+  // Magnetic snap while dragging (called by select.js before moveHandle, unless
+  // Alt is held). Returns { p, guides }: p is the snapped world point (== input
+  // when nothing snaps); guides are world segments to highlight the alignment.
+  //  - mid / label → snap the dimension-line LEVEL to another same-axis dim, so
+  //    the lines stay collinear (chain alignment).
+  //  - a / b       → snap the measured point's x/y to another dim's endpoint, so
+  //    extension lines line up.
+  snapHandle(o, id, p, env) {
+    const tol = env.px(SNAP);
+    const others = env.scene.objects.filter((o2) => o2.kind === 'linear' && o2.id !== o.id);
+    const out = { x: p.x, y: p.y };
+    const guides = [];
+
+    if ((id === 'mid' || id === 'label') && (o.axis === 'horizontal' || o.axis === 'vertical')) {
+      const cur = levelFrom(o.a, o.b, o.axis, p);
+      let best = null, bestD = tol;
+      for (const o2 of others) {
+        if (o2.axis !== o.axis) continue;
+        const d = Math.abs(o2.level - cur);
+        if (d <= bestD) { bestD = d; best = o2; }
+      }
+      if (best) {
+        if (o.axis === 'horizontal') out.y = best.level; else out.x = best.level;
+        // Guide spans the along-axis extent of both dims (+ margin).
+        const eThis = ends({ ...o, level: best.level }), eBest = ends(best);
+        const m = env.px(12);
+        if (o.axis === 'horizontal') {
+          const xs = [eThis.A.x, eThis.B.x, eBest.A.x, eBest.B.x];
+          guides.push({ a: { x: Math.min(...xs) - m, y: best.level }, b: { x: Math.max(...xs) + m, y: best.level } });
+        } else {
+          const ys = [eThis.A.y, eThis.B.y, eBest.A.y, eBest.B.y];
+          guides.push({ a: { x: best.level, y: Math.min(...ys) - m }, b: { x: best.level, y: Math.max(...ys) + m } });
+        }
+      }
+    } else if (id === 'a' || id === 'b') {
+      const cands = [];
+      for (const o2 of others) { cands.push(o2.a, o2.b); }
+      const m = env.px(12);
+      let bx = null, bxD = tol, by = null, byD = tol;
+      for (const c of cands) {
+        const dx = Math.abs(c.x - p.x); if (dx <= bxD) { bxD = dx; bx = c; }
+        const dy = Math.abs(c.y - p.y); if (dy <= byD) { byD = dy; by = c; }
+      }
+      if (bx) {
+        out.x = bx.x;
+        guides.push({ a: { x: bx.x, y: Math.min(bx.y, p.y) - m }, b: { x: bx.x, y: Math.max(bx.y, p.y) + m } });
+      }
+      if (by) {
+        out.y = by.y;
+        guides.push({ a: { x: Math.min(by.x, p.x) - m, y: by.y }, b: { x: Math.max(by.x, p.x) + m, y: by.y } });
+      }
+    }
+    return { p: out, guides };
+  },
+
   // double-click a witness handle resets it to auto (FR-DIM-5)
   doubleClickHandle(o, id) {
     if (id === 'extA' && o.extOver) { o.extOver.a = null; return true; }
@@ -134,8 +194,12 @@ export const type = {
   },
 
   editText(o) { return { get: () => o.text, set: (t) => { o.text = t; }, pos: () => o._labelPos }; },
-  // toggle arrows back-to-back (outward) ↔ face-to-face (inward) — R key
-  flipArrows(o) { o.arrowsInside = !o.arrowsInside; },
+  // R key: single-arrow mode moves the head to the other end; double-arrow mode
+  // toggles back-to-back (outward) ↔ face-to-face (inward)
+  flipArrows(o) {
+    if (o.style.dimArrowEnds === 'one') o.arrowEnd = (o.arrowEnd || 'b') === 'b' ? 'a' : 'b';
+    else o.arrowsInside = !o.arrowsInside;
+  },
 };
 
 // ---- creation state machine ----
@@ -209,7 +273,7 @@ function makeObj(st) {
   return {
     kind: 'linear', style: style.snapshot(true),
     a: { ...st.a }, b: { ...st.b }, axis: st.axis, level: st.level,
-    text: '', extOver: null, labelT: null,
+    text: '', extOver: null, labelT: null, arrowEnd: 'b',
   };
 }
 

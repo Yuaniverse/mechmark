@@ -16,15 +16,19 @@
 //   5. On 'overlay:cancel', just hide overlays + refocus.
 //
 // Performance notes:
-//   - The overlay BACKGROUND is encoded at DIP resolution, not native: the crop
-//     uses the retained full-resolution nativeImage (shot.image), so display
-//     fidelity is irrelevant to output quality. Encoding a 1920x1080 PNG instead
-//     of a 3840x2160 one is several times faster (the dominant per-capture cost).
+//   - The overlay BACKGROUND is a DIP-resolution JPEG, not native-res PNG: the
+//     crop uses the retained full-resolution nativeImage (shot.image), so the
+//     preview's fidelity is irrelevant to output quality, and JPEG-at-DIP is an
+//     order of magnitude cheaper to encode than PNG-at-native (the dominant
+//     per-capture cost after getSources).
+//   - The preview reaches the overlay via app://shots/<id> (protocol handler in
+//     main.js), NOT a base64 data URL over IPC — the arm message stays tiny and
+//     the renderer skips the base64 decode.
 //   - Overlay windows are POOLED: creating + loadURL'ing a BrowserWindow on every
 //     hotkey press is slow; we create them once and reuse (hide/show).
 //   - prewarmCapture() (called from main once the UI has loaded) warms the
-//     desktopCapturer pipeline and pre-creates one overlay so the FIRST capture
-//     isn't a cold start.
+//     desktopCapturer pipeline and pre-creates one overlay per display so the
+//     FIRST capture isn't a cold start.
 //
 // Robust to multiple overlays open across monitors: a single in-flight session
 // owns all active overlays; the first commit/cancel wins and hides the rest.
@@ -36,6 +40,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Only one capture session may be live at a time.
 let session = null;
+
+// Per-capture overlay preview JPEGs, served over app://shots/<id> by the
+// protocol handler in main.js. Shipping the preview as a protocol response
+// instead of a base64 data URL keeps the 'overlay:arm' IPC payload tiny and
+// skips the base64 encode/decode round-trip entirely. Cleared on endSession.
+const previews = new Map(); // shotId(number) -> JPEG Buffer
+let nextShotId = 1;
+
+/** Look up a preview JPEG by shot id (called from main.js's app:// handler). */
+export function getShotPreview(id) {
+  return previews.get(id) || null;
+}
 
 // Persistent pool of reusable overlay windows. Each entry:
 //   { win, ready, pendingArm, shot, active }
@@ -68,15 +84,22 @@ function makeShot(d, image) {
 
   // Encode the overlay background at DIP size: the overlay's <img> fills the
   // window (1 CSS px == 1 DIP), so a DIP-resolution source is all it needs to
-  // display, and PNG-encoding it is far cheaper than encoding native pixels.
+  // display, and encoding DIP is far cheaper than encoding native pixels.
   let preview = image;
   if (sz.width !== d.bounds.width || sz.height !== d.bounds.height) {
     preview = image.resize({ width: d.bounds.width, height: d.bounds.height, quality: 'good' });
   }
 
+  // JPEG, not PNG: 3-5x faster to encode and ~1/5 the bytes. Lossy is fine
+  // here — this buffer is ONLY the overlay's dimmed background; the actual
+  // crop uses the retained full-resolution `image`.
+  const shotId = nextShotId++;
+  previews.set(shotId, preview.toJPEG(85));
+
   return {
     image, // DEVICE pixels — used for the real crop (full fidelity)
-    dataUrl: preview.toDataURL(), // DIP pixels — overlay background only
+    shotId,
+    shotUrl: `app://shots/${shotId}`, // DIP-resolution preview — overlay background only
     scaleFactor: d.scaleFactor || 1, // kept only for the overlay px readout
     sx, // device-pixels-per-DIP, X axis (true crop scale)
     sy, // device-pixels-per-DIP, Y axis (true crop scale)
@@ -91,6 +114,7 @@ function makeShot(d, image) {
  * Returns { displays, byDisplayId: Map<display.id(number), shot> }.
  */
 async function captureDisplays() {
+  const t0 = Date.now();
   const displays = screen.getAllDisplays();
 
   // desktopCapturer thumbnailSize must be large enough to hold the largest
@@ -112,6 +136,7 @@ async function captureDisplays() {
     types: ['screen'],
     thumbnailSize: { width: maxW, height: maxH },
   });
+  const tSources = Date.now();
 
   const byDisplayId = new Map();
   const usedSources = new Set();
@@ -164,7 +189,10 @@ async function captureDisplays() {
     }
   }
 
-  return { displays, byDisplayId };
+  // encode = per-display resize + JPEG encode inside makeShot (the dominant
+  // per-capture CPU cost after getSources itself).
+  const timing = { sources: tSources - t0, encode: Date.now() - tSources };
+  return { displays, byDisplayId, timing };
 }
 
 // ---- Overlay window pool ----
@@ -244,7 +272,7 @@ function armAndShow(rec, shot) {
   rec.shot = shot;
   rec.active = true;
   const payload = {
-    dataUrl: shot.dataUrl,
+    shotUrl: shot.shotUrl,
     width: shot.width,
     height: shot.height,
     scaleFactor: shot.scaleFactor,
@@ -279,6 +307,8 @@ function endSession() {
   session = null; // clear first so late IPC is ignored
 
   hideAllOverlays();
+  // Overlays are disarmed; nothing references the preview JPEGs anymore.
+  previews.clear();
 
   const main = s.mainWindow;
   if (main && !main.isDestroyed()) {
@@ -375,8 +405,10 @@ function installIpc() {
  */
 export function prewarmCapture() {
   installIpc();
-  // Pre-create one overlay window so it's loaded and 'ready' before first use.
-  ensurePool(1);
+  // Pre-create an overlay window PER DISPLAY so the first capture never has to
+  // cold-create/loadURL one — on multi-monitor setups only the first overlay
+  // used to be warm and the rest paid the cold-start cost at first hotkey.
+  ensurePool(Math.max(1, screen.getAllDisplays().length));
   // Warm desktopCapturer's internal pipeline with a 1px probe (result ignored).
   desktopCapturer
     .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
@@ -392,7 +424,8 @@ export async function startCapture(mainWindow) {
   if (session) return;
   installIpc();
 
-  const { displays, byDisplayId } = await captureDisplays();
+  const t0 = Date.now();
+  const { displays, byDisplayId, timing } = await captureDisplays();
   if (byDisplayId.size === 0) {
     console.warn('[mechmark] capture: no display screenshots available.');
     // Surface a user-visible error instead of failing silently (e.g. when
@@ -435,5 +468,13 @@ export async function startCapture(mainWindow) {
   if (session.active.length === 0) {
     endSession();
     if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+    return;
   }
+
+  // Hotkey-to-overlay latency breakdown (arm = hide main + pool + arm/show).
+  const total = Date.now() - t0;
+  console.log(
+    `[mechmark] capture timing: sources ${timing.sources}ms, encode ${timing.encode}ms, ` +
+      `arm ${total - timing.sources - timing.encode}ms (total ${total}ms, ${session.active.length} display(s))`,
+  );
 }

@@ -132,8 +132,8 @@ export function drawHandle(ctx, env, p, { active = false } = {}) {
 //   'normal'   : arrows inside pointing outward, number centered.
 //   'degrade1' : arrows flipped outside (point inward), number centered.
 //   'degrade2' : arrows outside + number pulled out on a short leader.
-export function computeDimStage(S, textW, aLen, pad = 6) {
-  const need = textW + 2 * aLen + pad;
+export function computeDimStage(S, textW, aLen, pad = 6, nArrows = 2) {
+  const need = textW + nArrows * aLen + pad;
   if (S >= need) return 'normal';
   if (S >= textW) return 'degrade1';
   return 'degrade2';
@@ -144,13 +144,16 @@ export function computeDimStage(S, textW, aLen, pad = 6) {
 // Handles all three degrade stages. labelT (offset along the axis from a) lets
 // the caller place the number manually; the line extends collinearly to reach
 // it. Returns { stage, labelPos } so callers can store/hit-test the number.
-export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, fontSize, dash = null, labelT = null, flip = false }) {
+export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, fontSize, dash = null, labelT = null, flip = false, ends = 'both' }) {
   const aLen = arrowLen(lineWidth);
   const S = dist(a, b);
   const dir = norm(sub(b, a));
   const ang = angleOf(dir);
   const textW = text ? measureLabel(ctx, text, fontSize) : 0;
   const center = scale(add(a, b), 0.5);
+  // Single-arrow mode (ends: 'a' | 'b'): the dimension line still spans both
+  // extension lines; only the chosen end carries an arrowhead.
+  const atA = ends !== 'b', atB = ends !== 'a';
 
   // Manual label position — the number has been dragged. `labelT` is its offset
   // ALONG the dimension axis from end a; the number stays ON the dimension line,
@@ -166,49 +169,51 @@ export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, font
       // Arrows fit between the extension lines; line spans out to reach the number.
       strokePath(ctx, [add(a, scale(dir, Math.min(0, t))), add(a, scale(dir, Math.max(S, t)))], { color, width: lineWidth, dash });
       if (flip) { // face-to-face: arrows point inward toward each other
-        drawIsoArrow(ctx, a, ang, aLen, color);
-        drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
+        if (atA) drawIsoArrow(ctx, a, ang, aLen, color);
+        if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
       } else {    // back-to-back (default): arrows point outward toward the extension lines
-        drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color);
-        drawIsoArrow(ctx, b, ang, aLen, color);
+        if (atA) drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color);
+        if (atB) drawIsoArrow(ctx, b, ang, aLen, color);
       }
     } else {
       // Small dimension: arrows flip OUTSIDE the extension lines (pointing
       // inward), like the auto small-size degrade; line still runs out to the number.
-      strokePath(ctx, [add(a, scale(dir, Math.min(-ext, t))), add(a, scale(dir, Math.max(S + ext, t)))], { color, width: lineWidth, dash });
-      drawIsoArrow(ctx, a, ang, aLen, color);                // at a, pointing inward (+dir)
-      drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
+      // Only extend past an end that actually carries an outside arrow.
+      strokePath(ctx, [add(a, scale(dir, Math.min(atA ? -ext : 0, t))), add(a, scale(dir, Math.max(atB ? S + ext : S, t)))], { color, width: lineWidth, dash });
+      if (atA) drawIsoArrow(ctx, a, ang, aLen, color);                // at a, pointing inward (+dir)
+      if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
     }
     if (text) drawLabel(ctx, { pos: foot, text, angle: ang, fontSize, color });
     return { stage: 'manual', labelPos: foot };
   }
 
-  const stage = computeDimStage(S, textW, aLen);
+  const stage = computeDimStage(S, textW, aLen, 6, ends === 'both' ? 2 : 1);
 
   if (stage === 'normal') {
     strokePath(ctx, [a, b], { color, width: lineWidth, dash });
     if (flip) { // face-to-face: arrows point inward toward each other
-      drawIsoArrow(ctx, a, ang, aLen, color);
-      drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
+      if (atA) drawIsoArrow(ctx, a, ang, aLen, color);
+      if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
     } else {    // back-to-back (default): arrows point outward toward the extension lines
-      drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color);
-      drawIsoArrow(ctx, b, ang, aLen, color);
+      if (atA) drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color);
+      if (atB) drawIsoArrow(ctx, b, ang, aLen, color);
     }
   }
   const ext = aLen * 1.2;
   const numGap = aLen * 0.3 + 4; // gap between the b-arrow and the number
   if (stage !== 'normal') {
     // Small dimension: arrows flip OUTSIDE the extension lines, pointing inward.
-    const aOut = add(a, scale(dir, -ext));
+    // Only extend past an end that carries an outside arrow.
+    const aOut = atA ? add(a, scale(dir, -ext)) : a;
     // In degrade-2 the number doesn't fit between the lines, so carry it beyond
     // the b end COLLINEAR with the dimension line (standard CAD) and run the
     // line just under the number so everything stays on one straight line.
     const bOut = stage === 'degrade2'
       ? add(b, scale(dir, ext + numGap + textW + 2))
-      : add(b, scale(dir, ext));
+      : (atB ? add(b, scale(dir, ext)) : b);
     strokePath(ctx, [aOut, bOut], { color, width: lineWidth, dash });
-    drawIsoArrow(ctx, a, ang, aLen, color);                // at a, pointing inward (+dir)
-    drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
+    if (atA) drawIsoArrow(ctx, a, ang, aLen, color);                // at a, pointing inward (+dir)
+    if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
   }
 
   let labelPos = center;

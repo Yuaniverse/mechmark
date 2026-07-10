@@ -10,6 +10,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // Repo root is the parent of electron/. All app:// URLs resolve under here.
 const ROOT = normalize(join(__dirname, '..'));
 
+// Dev affordance: MECHMARK_USER_DATA isolates userData (settings, caches, and
+// the single-instance lock). Without it a dev run cannot coexist with a running
+// INSTALLED MechMark: productName "MechMark" and package name "mechmark" map to
+// the same case-insensitive %AppData% folder, so the installed instance holds
+// the lock and the dev run quits immediately.
+if (process.env.MECHMARK_USER_DATA) {
+  app.setPath('userData', process.env.MECHMARK_USER_DATA);
+}
+
 // ---- MIME map (must serve ES modules with text/javascript) ----
 const MIME = {
   '.html': 'text/html',
@@ -64,6 +73,24 @@ function resolveAppPath(urlStr) {
 
 function registerAppProtocol() {
   protocol.handle('app', async (request) => {
+    // app://shots/<id> — per-capture overlay preview JPEGs held in memory by
+    // capture.js. Served over the protocol so the 'overlay:arm' IPC payload
+    // carries a short URL instead of a multi-MB base64 data URL.
+    const u = new URL(request.url);
+    if (u.host === 'shots') {
+      const id = Number(u.pathname.replace(/^\/+/, ''));
+      const buf = captureModule && typeof captureModule.getShotPreview === 'function'
+        ? captureModule.getShotPreview(id)
+        : null;
+      if (!buf) {
+        return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
+      }
+      return new Response(buf, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store' },
+      });
+    }
+
     const abs = resolveAppPath(request.url);
     if (!abs) {
       return new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/plain' } });
@@ -86,7 +113,9 @@ function registerAppProtocol() {
           'Content-Security-Policy',
           [
             "default-src 'none'",
-            "script-src 'self' app:",
+            // wasm-unsafe-eval: the vendored libheif decoder (HEIC support)
+            // compiles its embedded WASM binary at runtime.
+            "script-src 'self' app: 'wasm-unsafe-eval'",
             "style-src 'self' app: 'unsafe-inline' https://fonts.googleapis.com",
             "font-src 'self' app: https://fonts.gstatic.com",
             "img-src 'self' app: data: blob:",

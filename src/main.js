@@ -4,6 +4,7 @@ import { Scene } from './scene.js';
 import { App } from './app.js';
 import * as style from './style.js';
 import { copyToClipboard, savePNG, loadImageInto } from './io.js';
+import { initFcfEditor } from './fcf-editor.js';
 
 // --- register tool modules ---
 // Core (built first). Fan-out leaf tools are appended here as they land.
@@ -20,14 +21,21 @@ async function loadOptional(paths) {
   }
 }
 
-const RAIL_ORDER = ['select', 'crop', 'linear', 'angle', 'radius', 'diameter', 'leader', 'line', 'arrow', 'rect', 'ellipse', 'text', 'pen', 'highlighter', 'balloon'];
-
 await loadOptional([
   './tools/angle.js', './tools/radius.js', './tools/diameter.js', './tools/leader.js',
+  './tools/fcf.js', './tools/datum.js',
   './tools/line.js', './tools/arrow.js', './tools/rect.js', './tools/ellipse.js', './tools/text.js',
   './tools/pen.js', './tools/highlighter.js', './tools/balloon.js', './tools/crop.js',
 ]);
 for (const m of MODULES) register(m);
+
+// Show the running version in the title bar, read straight from package.json
+// (served at the repo root by both the dev server and the app:// protocol) so
+// it never drifts out of sync with what's actually installed.
+fetch('./package.json').then((r) => r.json()).then((pkg) => {
+  const el = document.getElementById('app-version');
+  if (el && pkg.version) el.textContent = `v${pkg.version}`;
+}).catch(() => {});
 
 // --- scene + app ---
 const scene = new Scene();
@@ -45,33 +53,58 @@ const ui = {
   },
   setZoom: (pct) => { document.getElementById('zoom-val').textContent = `${pct}%`; },
   onToolChange: (id) => {
-    document.querySelectorAll('.tool-btn').forEach((b) => b.classList.toggle('active', b.dataset.tool === id));
-    const chainEl = document.getElementById('chainMode');
-    if (id === 'linear') {
-      chainEl.style.display = '';
-    } else {
-      chainEl.style.display = 'none';
-      tools.get('linear').tool.chain = false;
-      chainEl.querySelectorAll('.seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.chainmode === 'single'));
-    }
+    document.querySelectorAll('.tool-btn[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === id));
+    syncCombosForTool(id); // reflect the active tool on the combo (flyout) buttons
     if (!app.selection.size) reflectStyleBar(null); // width display is tool-contextual
+    updateStatusHint(id);
   },
   onSelectionChange: (objs) => { reflectStyleBar(objs[0]); },
   beginTextInput: (opts) => beginTextInput(opts),
   endTextInput: () => endTextInput(),
+  beginFcfEditor: (opts) => fcfEditor.open(opts),
 };
 
 const app = new App(canvas, scene, ui);
+const fcfEditor = initFcfEditor();
 
 // ===== Tool rail =====
+// Some rail buttons are "combos": one button fronts several related sub-tools,
+// showing the last-used one; a corner caret opens a flyout to switch. This keeps
+// the rail compact (直徑/半徑, 形位/基準, 文字/引線, 線性/連續, 單/雙箭頭) without
+// hiding functionality. Individual hotkeys still select a sub-tool directly.
 const rail = document.getElementById('rail');
-const railGroups = { 0: [], 1: [], 2: [], 3: [] };
-for (const id of RAIL_ORDER) {
+
+const linearTool = () => tools.get('linear').tool;
+function toolFace(id) {
   const t = tools.get(id);
-  if (!t) continue;
-  (railGroups[t.group] || railGroups[3]).push(t);
+  return t ? { key: id, toolId: id, icon: t.icon, label: t.label, hotkey: t.hotkey, act: () => app.setTool(id) } : null;
 }
-let firstGroup = true;
+const COMBOS = [
+  { id: 'linear', faces: [
+    { key: 'linear', toolId: 'linear', icon: 'ic-linear', label: '線性標尺', hotkey: 'd', act: () => { linearTool().chain = false; app.setTool('linear'); } },
+    { key: 'chain', toolId: 'linear', icon: 'ic-chain', label: '連續標尺', act: () => { linearTool().chain = true; app.setTool('linear'); } },
+  ] },
+  { id: 'arrow', faces: [ // the arrow tool, with its single/double head preset picked from the flyout
+    { key: 'both', toolId: 'arrow', icon: 'ic-arrow-both', label: '雙箭頭', hotkey: 'a', act: () => { applyStyle('arrowEnds', 'both'); app.setTool('arrow'); } },
+    { key: 'one', toolId: 'arrow', icon: 'ic-arrow', label: '單箭頭', hotkey: 'a', act: () => { applyStyle('arrowEnds', 'one'); app.setTool('arrow'); } },
+  ] },
+  { id: 'circle', faces: [toolFace('radius'), toolFace('diameter')].filter(Boolean) },
+  { id: 'gdt', faces: [toolFace('fcf'), toolFace('datum')].filter(Boolean) },
+  { id: 'annot', faces: [toolFace('text'), toolFace('leader')].filter(Boolean) },
+];
+const comboById = new Map(COMBOS.map((c) => [c.id, c]));
+const comboBtns = new Map();      // combo id -> button element
+const comboState = {};            // combo id -> active (last-used) face key
+for (const c of COMBOS) comboState[c.id] = c.faces[0]?.key;
+const activeFace = (c) => c.faces.find((f) => f.key === comboState[c.id]) || c.faces[0];
+
+// Explicit rail order; '---' inserts a divider. Combo ids stand in for their group.
+const RAIL_LAYOUT = [
+  'select', 'crop', '---',
+  'linear', 'angle', 'circle', 'gdt', 'annot', '---',
+  'line', 'arrow', 'rect', 'ellipse', 'pen', 'highlighter', 'balloon',
+];
+
 function railButton(t) {
   const btn = document.createElement('button');
   btn.className = 'tool-btn' + (t.id === 'select' ? ' active' : '');
@@ -81,16 +114,118 @@ function railButton(t) {
     (t.hotkey ? `<span class="tool-badge">${t.hotkey.toUpperCase()}</span>` : '');
   // While the inline editor is open, a rail click must not blur/commit it nor
   // switch tools mid-edit (consistent with hotkeys being ignored while editing).
-  btn.addEventListener('mousedown', (e) => { if (activeEditor) e.preventDefault(); });
-  btn.addEventListener('click', () => { if (activeEditor) return; app.setTool(t.id); });
+  btn.addEventListener('mousedown', (e) => { if (activeEditor || fcfEditor.isOpen()) e.preventDefault(); });
+  btn.addEventListener('click', () => { if (activeEditor || fcfEditor.isOpen()) return; app.setTool(t.id); });
   return btn;
 }
-// Group 0 (select) then divider, group 2 (dims) then divider, group 3 (marks)
-const renderGroups = [railGroups[0], railGroups[2], railGroups[3]].filter((g) => g.length);
-renderGroups.forEach((g, i) => {
-  if (i > 0) { const d = document.createElement('div'); d.className = 'rail-div'; rail.appendChild(d); }
-  g.forEach((t) => rail.appendChild(railButton(t)));
-});
+
+function renderComboFace(c) {
+  const btn = comboBtns.get(c.id); if (!btn) return;
+  const f = activeFace(c); if (!f) return;
+  btn.title = `${f.label}${f.hotkey ? ' (' + f.hotkey.toUpperCase() + ')' : ''}`;
+  btn.innerHTML =
+    `<svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href="#${f.icon}"></use></svg>` +
+    (f.hotkey ? `<span class="tool-badge">${f.hotkey.toUpperCase()}</span>` : '') +
+    '<span class="combo-caret"></span>';
+}
+
+function comboButton(c) {
+  const btn = document.createElement('button');
+  btn.className = 'tool-btn tool-combo';
+  btn.dataset.combo = c.id;
+  comboBtns.set(c.id, btn);
+  renderComboFace(c);
+  btn.addEventListener('mousedown', (e) => { if (activeEditor || fcfEditor.isOpen()) e.preventDefault(); });
+  btn.addEventListener('click', (e) => {
+    if (activeEditor || fcfEditor.isOpen()) return;
+    if (e.target.closest('.combo-caret')) { toggleFlyout(c, btn); return; } // caret → switch
+    closeFlyout();
+    activeFace(c)?.act(); // main body → use the last-used sub-tool
+  });
+  return btn;
+}
+
+// ---- combo flyout ----
+let openFlyout = null;
+function closeFlyout() {
+  if (!openFlyout) return;
+  openFlyout.el.remove();
+  document.removeEventListener('mousedown', onFlyoutDocDown, true);
+  document.removeEventListener('keydown', onFlyoutKey, true);
+  openFlyout = null;
+}
+function onFlyoutDocDown(e) {
+  if (!openFlyout || openFlyout.el.contains(e.target)) return;
+  // let the button's own click handler toggle when its caret is clicked again
+  if (e.target.closest(`.tool-combo[data-combo="${openFlyout.combo}"]`)) return;
+  closeFlyout();
+}
+function onFlyoutKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFlyout(); } }
+function toggleFlyout(c, btn) {
+  const wasOpen = openFlyout && openFlyout.combo === c.id;
+  closeFlyout();
+  if (wasOpen) return; // second caret click closes it
+  const fly = document.createElement('div');
+  fly.className = 'rail-flyout';
+  for (const f of c.faces) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    if (f.key === comboState[c.id]) item.className = 'active';
+    item.innerHTML =
+      `<svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href="#${f.icon}"></use></svg>` +
+      `<span>${f.label}${f.hotkey ? ' (' + f.hotkey.toUpperCase() + ')' : ''}</span>`;
+    item.addEventListener('mousedown', (e) => { if (activeEditor || fcfEditor.isOpen()) e.preventDefault(); });
+    item.addEventListener('click', () => {
+      if (activeEditor || fcfEditor.isOpen()) return;
+      comboState[c.id] = f.key;
+      renderComboFace(c);
+      closeFlyout();
+      f.act();
+    });
+    fly.appendChild(item);
+  }
+  document.body.appendChild(fly);
+  const r = btn.getBoundingClientRect();
+  fly.style.left = (r.right + 6) + 'px';
+  fly.style.top = r.top + 'px';
+  const fr = fly.getBoundingClientRect();
+  if (fr.bottom > window.innerHeight - 8) fly.style.top = Math.max(8, window.innerHeight - 8 - fr.height) + 'px';
+  openFlyout = { combo: c.id, el: fly };
+  document.addEventListener('mousedown', onFlyoutDocDown, true);
+  document.addEventListener('keydown', onFlyoutKey, true);
+}
+
+// Reflect the active tool on the combo buttons (covers hotkeys F/M/T/L/D too).
+function syncCombosForTool(id) {
+  for (const c of COMBOS) {
+    const btn = comboBtns.get(c.id); if (!btn) continue;
+    const owns = c.faces.some((f) => f.toolId === id);
+    btn.classList.toggle('active', owns);
+    if (!owns) continue;
+    let face = c.faces.find((f) => f.toolId === id);
+    if (c.id === 'linear') face = c.faces.find((f) => f.key === (linearTool().chain ? 'chain' : 'linear'));
+    else if (c.id === 'arrow') face = c.faces.find((f) => f.key === (style.current.arrowEnds === 'both' ? 'both' : 'one'));
+    if (face && comboState[c.id] !== face.key) { comboState[c.id] = face.key; renderComboFace(c); }
+  }
+}
+// The arrow combo fronts single/double-headed marks: reflect the selected arrow's
+// ends, else the current style, so its face stays in sync with edits and 'R' flips.
+function updateArrowFace() {
+  const c = comboById.get('arrow'); if (!c || !comboBtns.get('arrow')) return;
+  const selArrow = [...app.selection].map((id) => scene.byId(id)).find((o) => o?.kind === 'arrow');
+  const val = (selArrow ? selArrow.style.arrowEnds : style.current.arrowEnds) || 'one';
+  const key = val === 'both' ? 'both' : 'one';
+  if (comboState[c.id] !== key) { comboState[c.id] = key; renderComboFace(c); }
+}
+
+// build the rail from the explicit layout (combos + standalone tools)
+for (const item of RAIL_LAYOUT) {
+  if (item === '---') { const d = document.createElement('div'); d.className = 'rail-div'; rail.appendChild(d); continue; }
+  const c = comboById.get(item);
+  if (c) { if (c.faces.length) rail.appendChild(comboButton(c)); continue; }
+  const t = tools.get(item);
+  if (t) rail.appendChild(railButton(t));
+}
 
 // ===== Style bar =====
 // Line width is contextual: a selected object's own width, else the dimension
@@ -116,17 +251,17 @@ function reflectStyleBar(sel) {
   document.querySelectorAll('.swatch').forEach((sw) => {
     const on = sw.dataset.color?.toLowerCase() === (activeColor || '').toLowerCase();
     sw.classList.toggle('active', on);
-    if (on) sw.style.color = activeColor;
   });
   document.querySelectorAll('#lineStyle .seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === s.lineStyle));
-  const isArrowCtx = app.activeToolId === 'arrow' ||
-    [...app.selection].some((id) => scene.byId(id)?.kind === 'arrow');
-  const arrowEndsEl = document.getElementById('arrowEnds');
-  arrowEndsEl.style.display = isArrowCtx ? '' : 'none';
-  if (isArrowCtx) {
-    const endsVal = (s.arrowEnds) || 'one';
-    arrowEndsEl.querySelectorAll('.seg-cell').forEach((c) =>
-      c.classList.toggle('active', c.dataset.arrowends === endsVal)
+  updateArrowFace(); // 單/雙箭頭 lives on the arrow rail combo now, not the style bar
+  const isLinearCtx = app.activeToolId === 'linear' ||
+    [...app.selection].some((id) => scene.byId(id)?.kind === 'linear');
+  const dimEndsEl = document.getElementById('dimArrowEnds');
+  dimEndsEl.style.display = isLinearCtx ? '' : 'none';
+  if (isLinearCtx) {
+    const dimEndsVal = s.dimArrowEnds || 'both';
+    dimEndsEl.querySelectorAll('.seg-cell').forEach((c) =>
+      c.classList.toggle('active', c.dataset.dimarrowends === dimEndsVal)
     );
   }
   const curFill = (sel ? s.fillColor : style.current.fillColor) || 'none';
@@ -204,14 +339,9 @@ document.getElementById('lineStyle').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
   applyStyle('lineStyle', c.dataset.linestyle);
 });
-document.getElementById('chainMode').addEventListener('click', (e) => {
+document.getElementById('dimArrowEnds').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
-  tools.get('linear').tool.chain = (c.dataset.chainmode === 'chain');
-  document.querySelectorAll('#chainMode .seg-cell').forEach((cell) => cell.classList.toggle('active', cell.dataset.chainmode === c.dataset.chainmode));
-});
-document.getElementById('arrowEnds').addEventListener('click', (e) => {
-  const c = e.target.closest('.seg-cell'); if (!c) return;
-  applyStyle('arrowEnds', c.dataset.arrowends);
+  applyStyle('dimArrowEnds', c.dataset.dimarrowends);
 });
 document.getElementById('fills').addEventListener('click', (e) => {
   const sw = e.target.closest('.fillswatch'); if (!sw) return;
@@ -225,19 +355,28 @@ document.getElementById('specials').addEventListener('click', (e) => {
 // (which would commit/close the input). Prevent the focus change on mousedown;
 // the click still fires (#7: special-char buttons while typing).
 document.querySelector('.stylebar').addEventListener('mousedown', (e) => {
-  if (activeEditor && e.target.closest('.spec-btn, .step-btn, .swatch, .seg-cell, .fillswatch')) e.preventDefault();
+  if ((activeEditor || fcfEditor.isOpen()) && e.target.closest('.spec-btn, .step-btn, .swatch, .seg-cell, .fillswatch')) e.preventDefault();
 });
 reflectStyleBar(null);
 style.onChange(() => { if (!app.selection.size) reflectStyleBar(null); });
 
 // ===== Right cluster =====
 document.getElementById('btn-undo').addEventListener('click', () => { scene.undo(); app.requestRender(); });
+document.getElementById('btn-redo').addEventListener('click', () => { scene.redo(); app.requestRender(); });
+function syncUndoRedoButtons() {
+  document.getElementById('btn-undo').disabled = !scene.canUndo;
+  document.getElementById('btn-redo').disabled = !scene.canRedo;
+}
+scene.onChange(syncUndoRedoButtons);
+syncUndoRedoButtons();
 document.getElementById('btn-clear').addEventListener('click', () => {
   if (!scene.objects.length) return;
+  const n = scene.objects.length;
   scene.commit();
   scene.remove(scene.objects.map((o) => o.id));
   app.selection.clear();
   app.requestRender();
+  toast(`已清除 ${n} 個標註（Ctrl+Z 復原）`);
 });
 document.getElementById('btn-new').addEventListener('click', () => {
   if (scene.objects.length && !confirm('開新檔會清空目前的圖片與所有標註，確定嗎？')) return;
@@ -251,18 +390,62 @@ document.getElementById('btn-new').addEventListener('click', () => {
   dropHint.classList.remove('hidden');
   app.requestRender();
 });
-document.getElementById('btn-copy').addEventListener('click', async () => {
-  try { await copyToClipboard(scene); flash('btn-copy', '已複製'); }
-  catch { flash('btn-copy', '複製失敗', true); }
+// Open an image file via a native picker — the empty-state copy promises this
+// ("貼上、拖曳或開啟截圖"), but until now nothing in the UI actually offered it (#6).
+const fileOpenInput = document.getElementById('file-open');
+function triggerOpenFile() { fileOpenInput.click(); }
+document.getElementById('btn-open').addEventListener('click', triggerOpenFile);
+document.getElementById('drop-open-btn').addEventListener('click', triggerOpenFile);
+fileOpenInput.addEventListener('change', async () => {
+  const f = fileOpenInput.files?.[0];
+  fileOpenInput.value = '';
+  if (f) { await loadImageInto(scene, f); afterImage(); }
 });
-document.getElementById('btn-save').addEventListener('click', () => savePNG(scene, currentFilename()));
-function flash(id, msg, bad) {
-  const b = document.getElementById(id); const old = b.innerHTML;
-  b.textContent = msg; if (bad) b.style.color = '#e5342b';
-  setTimeout(() => { b.innerHTML = old; b.style.color = ''; }, 1100);
+document.getElementById('btn-copy').addEventListener('click', async () => {
+  try { await copyToClipboard(scene); toast('已複製到剪貼簿'); }
+  catch { toast('複製失敗', true); }
+});
+document.getElementById('btn-save').addEventListener('click', () => { savePNG(scene, currentFilename()); toast('已儲存 PNG'); });
+// Toast: feedback for actions triggered off-canvas (hotkeys) or whose button
+// may be scrolled out of view — doesn't rely on the user looking at a button (#4).
+let toastTimer = 0;
+function toast(msg, bad) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+  el.hidden = false;
+  el.classList.remove('show'); void el.offsetWidth; // restart the transition on repeat toasts
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.classList.remove('show'); setTimeout(() => { el.hidden = true; }, 150); }, 1600);
 }
 
 // ===== Status bar =====
+// Per-tool usage hint (#5): multi-click tools (dimensions, crop) get almost no
+// on-canvas guidance otherwise, so first-time use of e.g. angle/radius is guesswork.
+const DEFAULT_HINT = '按住 Shift：暫時切換正交鎖定（開↔關）';
+const TOOL_HINTS = {
+  select: '點擊選取、拖曳移動；Delete 刪除、Ctrl+D 複製',
+  crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
+  linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置 → 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
+  angle: '依序點兩條邊共 4 點 → 移動設定圓弧半徑 → 點擊鎖定 → 輸入角度',
+  radius: '點圓周上 3 點定圓 → 輸入半徑',
+  diameter: '點圓周上 3 點定圓 → 輸入直徑',
+  leader: '點指向處 → 點轉折點 → 輸入文字',
+  fcf: '點指向處 → 點轉折點 → 移動放置框 → 點擊鎖定 → 填寫公差框（選取後按 R 隱藏引線）',
+  datum: '從特徵邊拖曳到放置處（點擊 = 放在上方）→ 輸入基準字母',
+  line: '拖曳畫一條直線',
+  arrow: '拖曳畫箭頭；樣式列可切換單/雙箭頭',
+  rect: '拖曳畫矩形',
+  ellipse: '拖曳畫圓／橢圓',
+  text: '點擊畫布輸入文字',
+  pen: '按住拖曳自由繪製',
+  highlighter: '按住拖曳繪製螢光筆線條',
+  balloon: '點擊放置球標 → 輸入編號',
+};
+function updateStatusHint(toolId) {
+  document.getElementById('status-hint').textContent = TOOL_HINTS[toolId] || DEFAULT_HINT;
+}
 const orthoPill = document.getElementById('ortho-pill');
 orthoPill.addEventListener('click', toggleOrtho);
 function toggleOrtho() {
@@ -356,6 +539,7 @@ function pasteClipboard() {
     const o = JSON.parse(JSON.stringify(src));
     delete o.id;          // scene.add() assigns a fresh id
     delete o._labelPos;   // transient render cache — recomputed on draw
+    delete o._frameBox;   // transient render cache — recomputed on draw
     app.env.typeFor(o.kind)?.translate?.(o, off, off);
     ids.push(scene.add(o).id);
   }
@@ -368,10 +552,16 @@ function pasteClipboard() {
 const hotkeys = new Map();
 for (const t of toolList()) if (t.hotkey) hotkeys.set(t.hotkey, t.id);
 document.addEventListener('keydown', (e) => {
-  if (activeEditor) return; // editor owns the keyboard
+  if (activeEditor || fcfEditor.isOpen()) return; // editor owns the keyboard
   if (e.key === 'F8') { e.preventDefault(); toggleOrtho(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault(); e.shiftKey ? scene.redo() : scene.undo(); app.requestRender(); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    e.preventDefault(); scene.redo(); app.requestRender(); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault(); savePNG(scene, currentFilename()); toast('已儲存 PNG'); return;
   }
   // Copy / paste / duplicate objects. Image paste stays on the OS 'paste' event
   // below; Ctrl+V here only fires when the internal object clipboard is non-empty.
@@ -381,8 +571,8 @@ document.addEventListener('keydown', (e) => {
       e.preventDefault();
       if (app.selection.size) copySelection();        // selected objects → internal clipboard
       else copyToClipboard(scene)                       // nothing selected → whole canvas image → OS clipboard
-        .then(() => flash('btn-copy', '已複製'))
-        .catch(() => flash('btn-copy', '複製失敗', true));
+        .then(() => toast('已複製到剪貼簿'))
+        .catch(() => toast('複製失敗', true));
       return;
     }
     if (ck === 'v' && objClipboard.length) { e.preventDefault(); pasteClipboard(); return; }
@@ -404,6 +594,17 @@ document.addEventListener('keydown', (e) => {
       app.requestRender(); return;
     }
   }
+  // E toggles linear-dimension arrowheads double ↔ single: applies to selected
+  // linear dimensions, or to the current style while the linear/chain tool is active.
+  if (k === 'e' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const selLinear = app.activeToolId === 'select' &&
+      [...app.selection].map((id) => scene.byId(id)).find((o) => o?.kind === 'linear');
+    if (selLinear || app.activeToolId === 'linear' || app.activeToolId === 'chain') {
+      const cur = (selLinear ? selLinear.style.dimArrowEnds : style.current.dimArrowEnds) || 'both';
+      applyStyle('dimArrowEnds', cur === 'both' ? 'one' : 'both');
+      return;
+    }
+  }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && hotkeys.has(k)) { app.setTool(hotkeys.get(k)); }
 });
 document.addEventListener('keyup', (e) => app.onKeyUp(e));
@@ -417,7 +618,8 @@ wrap.addEventListener('dragover', (e) => { e.preventDefault(); wrap.classList.ad
 wrap.addEventListener('dragleave', () => wrap.classList.remove('drag-over'));
 wrap.addEventListener('drop', async (e) => {
   e.preventDefault(); wrap.classList.remove('drag-over');
-  const f = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
+  // .heic often arrives with an empty MIME type on Windows — match by name too.
+  const f = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/') || /\.hei[cf]$/i.test(f.name));
   if (f) { await loadImageInto(scene, f); afterImage(); }
 });
 function afterImage() {
