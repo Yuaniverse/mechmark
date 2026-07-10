@@ -102,7 +102,14 @@ body {
   font-size: 15px; border: none; background: none; cursor: pointer;
 }
 .step-btn:hover { color: var(--text-primary); }
-.step-val { min-width: 30px; padding: 0 4px; text-align: center; color: var(--text-primary); font-size: 13px; font-family: var(--font-mono); }
+.step-val { min-width: 30px; padding: 0 4px; text-align: center; color: var(--text-primary); font-size: 13px; font-family: var(--font-mono); cursor: text; }
+.step-input {
+  display: block; width: 100%; min-width: 22px; padding: 0; margin: 0;
+  text-align: center; color: var(--text-primary); font-size: 13px; font-family: var(--font-mono);
+  background: var(--chrome-bg); border: 1px solid var(--accent); border-radius: 3px;
+  outline: none; -moz-appearance: textfield; box-sizing: border-box;
+}
+.step-input::-webkit-outer-spin-button, .step-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 
 .swatches { gap: 6px; }
 .swatch { width: 20px; height: 20px; border-radius: 50%; border: none; cursor: pointer; padding: 0; }
@@ -320,6 +327,66 @@ body {
 }
 .drop-open-btn:hover { background: #eef0f3; }
 .canvas-wrap.drag-over { outline: 2px dashed var(--accent); outline-offset: -8px; }
+
+/* Quick-start gesture cheatsheet under the empty-state message: small, muted,
+   secondary to the primary "open a screenshot" copy above it. */
+.drop-quickstart {
+  margin-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  font-size: 11px; color: var(--text-muted-2); font-family: var(--font-mono);
+}
+.drop-quickstart-row[hidden] { display: none; }
+
+/* ===== Help button (status bar) + shortcuts overlay ===== */
+.help-btn {
+  width: 20px; height: 20px; flex: none; border-radius: 50%;
+  border: 1px solid var(--control-border); background: var(--control-bg-alt);
+  color: var(--text-secondary); font: 600 11px var(--font-sans);
+  display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer;
+}
+.help-btn:hover { background: #eef0f3; }
+.help-btn.active { background: #e8e7fb; box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+
+.help-overlay {
+  position: absolute; inset: 0; z-index: 40;
+  display: flex; align-items: flex-start; justify-content: center;
+}
+.help-overlay[hidden] { display: none; }
+.help-backdrop { position: absolute; inset: 0; background: rgba(17, 24, 39, 0.5); }
+.help-panel {
+  position: relative; margin-top: 40px; width: min(560px, calc(100% - 48px));
+  max-height: calc(100% - 80px); display: flex; flex-direction: column;
+  background: #1f2430; color: #e7e9ee; border-radius: 12px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35); overflow: hidden;
+  font-family: var(--font-sans);
+}
+.help-panel-head {
+  display: flex; align-items: center; justify-content: space-between; flex: none;
+  padding: 14px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.help-panel-title { font-size: 14px; font-weight: 600; }
+.help-panel-close {
+  width: 26px; height: 26px; border-radius: 6px; border: none; background: none;
+  color: #aab0bd; cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.help-panel-close:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.help-panel-body { padding: 6px 16px 16px; overflow-y: auto; }
+.help-section { margin-top: 14px; }
+.help-section:first-child { margin-top: 4px; }
+.help-section-title {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  color: #8b93a3; margin-bottom: 6px;
+}
+.help-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 5px 0; font-size: 12.5px; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.help-row:last-child { border-bottom: none; }
+.help-row-label { color: #d6d9e0; }
+.help-row-key {
+  font-family: var(--font-mono); font-size: 11px; color: #cfd3ff; text-align: right;
+  background: rgba(255, 255, 255, 0.08); padding: 2px 7px; border-radius: 5px; white-space: nowrap;
+}
+.help-note { font-size: 11.5px; color: #9aa1ad; margin-top: 6px; }
 
 /* ===== Toast ===== */
 .toast {

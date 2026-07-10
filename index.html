@@ -160,10 +160,31 @@
         <div class="drop-title">貼上、拖曳或開啟截圖開始標註</div>
         <div class="drop-sub">Ctrl+V 貼上　·　拖曳圖檔到此　·　或直接在空白畫布上標註</div>
         <button class="drop-open-btn" id="drop-open-btn">開啟圖檔…</button>
+        <!-- quick-start gesture cheatsheet: secondary, doesn't compete with the
+             primary "open a screenshot" message above it -->
+        <div class="drop-quickstart" id="drop-quickstart">
+          <div class="drop-quickstart-row" id="drop-hint-capture" hidden>截圖：<span id="drop-hint-capture-key">Ctrl+Shift+2</span></div>
+          <div class="drop-quickstart-row">平移：滑鼠中鍵拖曳 或 Space+拖曳</div>
+          <div class="drop-quickstart-row">縮放：滾輪</div>
+          <div class="drop-quickstart-row">正交鎖定：F8（Shift 暫時反轉）</div>
+        </div>
       </div>
       <!-- toast: transient feedback for actions whose trigger may be off-screen
            or keyboard-driven (copy/save/paste/clear), not tied to a button (#4) -->
       <div class="toast" id="toast" hidden></div>
+      <!-- keyboard shortcuts / gesture help overlay (F1 or the ? status-bar button) -->
+      <div class="help-overlay" id="help-overlay" hidden>
+        <div class="help-backdrop" id="help-backdrop"></div>
+        <div class="help-panel" role="dialog" aria-label="快捷鍵總覽">
+          <div class="help-panel-head">
+            <div class="help-panel-title">快捷鍵總覽</div>
+            <button class="help-panel-close" id="help-panel-close" title="關閉 (Esc)">
+              <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#ic-close"></use></svg>
+            </button>
+          </div>
+          <div class="help-panel-body" id="help-panel-body"><!-- populated by main.js --></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -178,6 +199,7 @@
     <div class="status-right">
       <span id="coords">x 0 · y 0</span>
       <span id="objcount">0 個物件</span>
+      <button class="help-btn" id="help-btn" title="快捷鍵總覽 (F1)">?</button>
     </div>
   </div>
 </div>

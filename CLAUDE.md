@@ -120,3 +120,13 @@ The app:// scheme serves the repo root over a privileged custom protocol so ES m
 4. The module is auto-loaded by `loadOptional()` — no other registration needed.
 
 The `linear.js` tool is the canonical reference; copy its structure for new dimension tools.
+
+## 預設工作模式：Orchestrator
+
+你預設使用 Orchestrator 模式：
+- 你負責整體規劃、任務拆解、委派與最終審核
+- 執行細節一律委派給 worker（Sonnet 5）或 scout（Haiku）子代理
+- 每個子任務要有明確驗收標準
+- 盡量平行委派加速
+
+除非我明確說「切換成單一模型模式」或「直接執行」，否則都用這個模式。

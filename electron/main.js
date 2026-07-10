@@ -288,6 +288,17 @@ function createMainWindow() {
 
   hardenNavigation(mainWindow);
 
+  // Removing the default application menu (Menu.setApplicationMenu(null), below)
+  // also removes its built-in accelerators, including F12/Ctrl+Shift+I for
+  // DevTools. Restore just the F12 toggle, and only in dev (unpackaged) runs.
+  if (!app.isPackaged) {
+    mainWindow.webContents.on('before-input-event', (_e, input) => {
+      if (input.type === 'keyDown' && input.key === 'F12') {
+        mainWindow.webContents.toggleDevTools();
+      }
+    });
+  }
+
   // Surface a broken app:// load instead of leaving a silent blank window.
   mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
     console.error(`[mechmark] failed to load ${url}: ${desc} (${code})`);
@@ -338,6 +349,13 @@ if (!gotLock) {
 }
 
 app.whenReady().then(() => {
+  // Remove the default application menu (File/Edit/View/Window/Help) — this app
+  // has no use for it and it would otherwise sit above the custom UI. Must run
+  // before any BrowserWindow is created. NOTE: this also drops the menu's
+  // built-in accelerators (Ctrl+R reload, F12/Ctrl+Shift+I DevTools); the F12
+  // DevTools shortcut is restored for dev runs in createMainWindow() above.
+  Menu.setApplicationMenu(null);
+
   loadSettings();
   // Reconcile the OS login entry with the persisted intent on every launch.
   // saveSettings() is the source of truth for what the user wants; the registry

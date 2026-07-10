@@ -24,7 +24,7 @@ export const current = {
 export const RANGE = {
   lineWidth: [1, 8, 0.5],
   dimLineWidth: [0.5, 8, 0.5],
-  textSize: [10, 28, 1],
+  textSize: [10, 80, 1],
   hlWidth: [2, 40, 1], // highlighter can be much wider than a pen
 };
 

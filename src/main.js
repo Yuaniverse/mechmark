@@ -45,6 +45,18 @@ const dropHint = document.getElementById('drop-hint');
 
 let activeEditor = null;
 
+// Shared capture-hotkey display state (Electron only): kept in one place so the
+// empty-state quick-start row and the help overlay's Electron section always
+// agree, and both update live if the user re-records the hotkey (setupHotkeyUI).
+let captureHotkeyAccel = 'Control+Shift+2';
+function formatAccelCompact(a) { return (a || '').replace('Control', 'Ctrl').replace('Super', 'Win'); }
+function refreshCaptureHotkeyDisplays() {
+  const row = document.getElementById('drop-hint-capture');
+  const keyEl = document.getElementById('drop-hint-capture-key');
+  if (row && keyEl) { row.hidden = false; keyEl.textContent = formatAccelCompact(captureHotkeyAccel); }
+  if (helpPanelOpen) renderHelpPanel(); // live-refresh the open panel too, if any
+}
+
 const ui = {
   setCoords: (x, y) => { document.getElementById('coords').textContent = `x ${x} · y ${y}`; },
   setObjCount: (n) => {
@@ -289,6 +301,7 @@ function applyStyle(key, value) {
 
 document.querySelectorAll('.stepper').forEach((st) => {
   const key = st.dataset.stepper;
+  const valEl = st.querySelector('.step-val');
   st.querySelectorAll('.step-btn').forEach((b) => b.addEventListener('click', () => {
     const dir = Number(b.dataset.step);
     if (key === 'lineWidth') {
@@ -311,8 +324,69 @@ document.querySelectorAll('.stepper').forEach((st) => {
       applyStyle(key);
     }
   }));
+  valEl.addEventListener('click', () => beginStepperEdit(key, valEl));
 });
 const selectedObj = () => [...app.selection].map((id) => scene.byId(id))[0] || null;
+
+// Apply a stepper's numeric value directly (typed input), using the exact same
+// semantics as clicking a +/- button once — just setting an explicit value
+// instead of stepping by one increment. Mirrors the click handler above.
+function applyStepperValue(key, value) {
+  if (key === 'lineWidth') {
+    if (app.selection.size) {
+      scene.commit();
+      for (const id of app.selection) {
+        const o = scene.byId(id);
+        if (o.kind === 'highlighter') { const [lo, hi] = style.RANGE.hlWidth; o.style.lineWidth = Math.max(lo, Math.min(hi, value)); }
+        else o.style.lineWidth = Math.max(0.5, Math.min(8, value));
+      }
+      app.requestRender();
+    } else {
+      const t = tools.get(app.activeToolId);
+      const widthKey = (t && t.id === 'highlighter') ? 'hlWidth' : (t && t.isDimension) ? 'dimLineWidth' : 'lineWidth';
+      style.set(widthKey, value);
+    }
+    reflectStyleBar(selectedObj());
+  } else {
+    style.set(key, value);
+    applyStyle(key);
+  }
+}
+
+// Click-to-edit for stepper values (lineWidth / textSize): swap the read-only
+// .step-val div for a text input, prefilled + selected. Enter/blur commits
+// (clamped to the same range the +/- buttons use); Esc cancels and restores
+// the previous display. Keydown stops propagation so global tool hotkeys
+// don't fire while typing (same pattern as the inline text/number editor).
+function beginStepperEdit(key, valEl) {
+  if (valEl.querySelector('input')) return; // already editing
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.inputMode = 'decimal';
+  input.className = 'step-input';
+  input.value = valEl.textContent.trim();
+  valEl.textContent = '';
+  valEl.appendChild(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    if (commit) {
+      const n = parseFloat(input.value);
+      if (Number.isFinite(n)) { applyStepperValue(key, n); return; } // applyStepperValue re-renders the value
+    }
+    reflectStyleBar(selectedObj()); // cancelled or invalid → restore previous display
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
 document.getElementById('swatches').addEventListener('click', (e) => {
   const sw = e.target.closest('.swatch'); if (!sw) return;
   if (sw.dataset.color === 'custom') { document.getElementById('custom-color').click(); return; }
@@ -409,7 +483,7 @@ document.getElementById('btn-save').addEventListener('click', () => { savePNG(sc
 // Toast: feedback for actions triggered off-canvas (hotkeys) or whose button
 // may be scrolled out of view — doesn't rely on the user looking at a button (#4).
 let toastTimer = 0;
-function toast(msg, bad) {
+function toast(msg, bad, duration = 1600) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.toggle('bad', !!bad);
@@ -417,7 +491,7 @@ function toast(msg, bad) {
   el.classList.remove('show'); void el.offsetWidth; // restart the transition on repeat toasts
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.classList.remove('show'); setTimeout(() => { el.hidden = true; }, 150); }, 1600);
+  toastTimer = setTimeout(() => { el.classList.remove('show'); setTimeout(() => { el.hidden = true; }, 150); }, duration);
 }
 
 // ===== Status bar =====
@@ -453,6 +527,80 @@ function toggleOrtho() {
   document.getElementById('ortho-dot').classList.toggle('on', app.orthoLock);
   document.getElementById('ortho-text').textContent = `正交鎖定 ${app.orthoLock ? '開' : '關'}`;
 }
+
+// ===== Keyboard shortcuts / gesture help overlay (F1, or the ? status-bar button) =====
+// Content is assembled from what's actually wired up elsewhere in this file
+// (and from the tool registry for the tool list) so it can't drift out of sync.
+const helpOverlay = document.getElementById('help-overlay');
+const helpBtn = document.getElementById('help-btn');
+const helpBackdrop = document.getElementById('help-backdrop');
+const helpPanelBody = document.getElementById('help-panel-body');
+let helpPanelOpen = false;
+
+function helpRow(label, key) {
+  return `<div class="help-row"><span class="help-row-label">${label}</span><span class="help-row-key">${key}</span></div>`;
+}
+function helpSection(title, rowsHtml) {
+  return `<div class="help-section"><div class="help-section-title">${title}</div>${rowsHtml}</div>`;
+}
+
+function renderHelpPanel() {
+  // 工具：從 registry 動態列出所有「有 hotkey」的工具，未來新工具自動出現。
+  const toolRows = toolList()
+    .filter((t) => t.hotkey)
+    .map((t) => helpRow(t.label, t.hotkey.toUpperCase()))
+    .join('');
+
+  const viewRows = [
+    helpRow('平移畫布', '滑鼠中鍵拖曳 或 Space+拖曳'),
+    helpRow('縮放', '滾輪'),
+  ].join('');
+
+  const generalRows = [
+    helpRow('貼上圖片（剪貼簿）／貼上複製的物件', 'Ctrl+V'),
+    helpRow('複製結果（無選取）／複製選取物件（有選取）', 'Ctrl+C'),
+    helpRow('複製選取物件並貼上', 'Ctrl+D'),
+    helpRow('復原', 'Ctrl+Z'),
+    helpRow('重做', 'Ctrl+Y'),
+    helpRow('存成 PNG', 'Ctrl+S'),
+    helpRow('刪除選取物件（選取模式）', 'Delete'),
+    helpRow('正交鎖定 開／關', 'F8'),
+    helpRow('暫時反轉正交鎖定', '按住 Shift'),
+    helpRow('翻轉箭頭方向（選取模式，有選取時）', 'R'),
+    helpRow('切換標註箭頭單／雙向', 'E'),
+    helpRow('取消目前操作 / 關閉本面板', 'Esc'),
+  ].join('');
+
+  let html =
+    helpSection('工具', toolRows) +
+    helpSection('檢視 / 手勢', viewRows) +
+    helpSection('通用', generalRows);
+
+  if (window.mechmarkHost?.isElectron) {
+    html += helpSection('螢幕截圖（Electron）', helpRow('觸發截圖', formatAccelCompact(captureHotkeyAccel))) +
+      '<div class="help-note">可在狀態列的「截圖快捷鍵」按鈕上點一下重新設定。</div>';
+  }
+
+  helpPanelBody.innerHTML = html;
+}
+
+function openHelpPanel() {
+  if (activeEditor || fcfEditor.isOpen()) return; // editor owns focus/keyboard right now
+  renderHelpPanel();
+  helpOverlay.hidden = false;
+  helpPanelOpen = true;
+  helpBtn.classList.add('active');
+}
+function closeHelpPanel() {
+  helpOverlay.hidden = true;
+  helpPanelOpen = false;
+  helpBtn.classList.remove('active');
+}
+function toggleHelpPanel() { helpPanelOpen ? closeHelpPanel() : openHelpPanel(); }
+
+helpBtn.addEventListener('click', toggleHelpPanel);
+helpBackdrop.addEventListener('click', closeHelpPanel);
+document.getElementById('help-panel-close').addEventListener('click', closeHelpPanel);
 
 // ===== Zoom =====
 document.getElementById('zoom-in').addEventListener('click', () => app.setZoom(app.view.zoom * 1.2));
@@ -552,6 +700,14 @@ function pasteClipboard() {
 const hotkeys = new Map();
 for (const t of toolList()) if (t.hotkey) hotkeys.set(t.hotkey, t.id);
 document.addEventListener('keydown', (e) => {
+  // The help overlay owns the keyboard while open: Esc/F1 close it, everything
+  // else (tool hotkeys, Ctrl+Z, etc.) is swallowed so it can't act "through" the
+  // panel on whatever was selected/active underneath.
+  if (helpPanelOpen) {
+    if (e.key === 'Escape' || e.key === 'F1') { e.preventDefault(); closeHelpPanel(); }
+    return;
+  }
+  if (e.key === 'F1') { e.preventDefault(); toggleHelpPanel(); return; }
   if (activeEditor || fcfEditor.isOpen()) return; // editor owns the keyboard
   if (e.key === 'F8') { e.preventDefault(); toggleOrtho(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -643,6 +799,16 @@ function currentFilename() {
 app.setTool('select');
 ui.setObjCount(0);
 
+// ===== First-run help nudge =====
+// Don't auto-open the full overlay (too intrusive on first launch) — just point
+// at how to find it, once, and remember that with localStorage.
+try {
+  if (!localStorage.getItem('mechmark.helpSeen')) {
+    setTimeout(() => toast('按 F1 或點 ? 查看快捷鍵總覽', false, 4000), 800);
+    localStorage.setItem('mechmark.helpSeen', '1');
+  }
+} catch { /* localStorage unavailable (e.g. privacy mode) — skip the nudge */ }
+
 // expose for debugging / Electron host integration
 window.mechmark = { app, scene, style };
 
@@ -702,6 +868,7 @@ async function setupHotkeyUI() {
   const ortho = document.getElementById('ortho-pill');
   if (!ortho) return;
   let current = (await window.mechmarkHost.getHotkey()) || 'Control+Shift+2';
+  captureHotkeyAccel = current; refreshCaptureHotkeyDisplays(); // sync drop-hint + help panel
   let recording = false;
   const pill = document.createElement('button');
   pill.className = 'ortho-pill hotkey-pill';
@@ -726,7 +893,7 @@ async function setupHotkeyUI() {
     e.preventDefault(); e.stopPropagation();
     recording = false; pill.classList.remove('recording');
     const res = await window.mechmarkHost.setHotkey(accel);
-    if (res && res.ok) { current = res.hotkey; show(prettyAccel(current)); }
+    if (res && res.ok) { current = res.hotkey; show(prettyAccel(current)); captureHotkeyAccel = current; refreshCaptureHotkeyDisplays(); }
     else { show(prettyAccel(current) + '（被佔用）'); setTimeout(() => show(prettyAccel(current)), 1400); }
   }, true); // capture phase: intercept before the tool/keyboard handlers
 }

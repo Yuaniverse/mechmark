@@ -1,5 +1,12 @@
 # Update Log
 
+## 2026-07-10
+- Raised the text size upper limit from 28 to 80 (user feedback: too low for large-format annotations).
+- The line width and text size steppers now support typing a value directly — click the number to edit it in place, Enter to apply, Esc to cancel; out-of-range input is clamped to the same limits the +/− buttons enforce.
+- Removed the default Electron application menu (File/Edit/View/Window/Help), which had no functional use in this app; the tray menu and capture hotkey are unaffected, and F12 still opens DevTools in dev builds.
+- Added onboarding/discoverability for gestures new users previously had to be told about: the empty-canvas screen now lists the capture hotkey, middle-drag/Space-drag panning, wheel zoom, and F8 ortho lock; a new "?" button (or F1) opens a full shortcuts overlay built live from the tool registry so it can't drift out of date; first-time users get a one-time toast pointing at F1.
+- Bumped app version to 0.1.3.
+
 ## 2026-07-08
 - Highlighter tool now shows a circular cursor sized to the current highlighter width (instead of the generic crosshair), so you can see the stroke's footprint before drawing; the ring scales with both width and zoom since it's drawn in world space.
 - Added GD&T (geometric dimensioning & tolerancing) annotation: a feature control frame tool (形位公差框, hotkey F) and a datum feature symbol tool (基準符號, hotkey M).
