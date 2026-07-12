@@ -61,9 +61,17 @@ electron/
   preload.cjs    — Exposes mechmarkHost bridge (IPC, isElectron flag, capture callbacks)
   capture.js     — Screenshot capture overlay (Phase 3: separate overlay window + desktopCapturer)
   overlay.html/js/overlay-preload.cjs — Fullscreen dim + drag-select overlay for capture
+  scroll-stitch.js — Long-screenshot stitching engine: stable-frame gate (ingest()), row-signature
+                     matching, pending-chain, whole-image relocalization, hole-healing for cursor
+                     occlusion, cursor-halo match immunity. Non-module script, exposes window.ScrollStitcher.
+  wheel-inject.js  — Main-process OS wheel-injection for auto-scroll capture: persistent PowerShell
+                     helper (SendInput + PostMessage(WM_MOUSEWHEEL) + window-region hole punching).
 
 tools/
   devserver.js   — Minimal Node http server for Phase 1 dev; not part of the Electron app
+
+dev/
+  scroll-stitch-harness/ — Standalone Node test harness for scroll-stitch.js (`node dev/scroll-stitch-harness/test-scroll-stitch.js`), plus E2E probe/debug scripts used to reproduce real-world stitching failures.
 ```
 
 ### Core contracts
@@ -130,3 +138,8 @@ The `linear.js` tool is the canonical reference; copy its structure for new dime
 - 盡量平行委派加速
 
 除非我明確說「切換成單一模型模式」或「直接執行」，否則都用這個模式。
+
+### 委派紀律
+- 委派會操作桌面/程序的任務（E2E 等）：任務書必須要求「清理只准 Stop-Process -Id <PID>，禁止 taskkill /IM 或按名稱整批終止」，測試瀏覽器必須用獨立 --user-data-dir。
+- 子代理回報「環境不支援／既有限制」時，orchestrator 必須先用歷史成功紀錄交叉查核再採信，不可直接照單全收。
+- 涉及螢幕擷取/輸入注入的功能：單元測試通過不代表完成，必須經真人實測驗收才能收尾。

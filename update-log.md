@@ -1,5 +1,13 @@
 # Update Log
 
+## 2026-07-12
+- Added long-screenshot (scroll capture) support. Press `L` while a normal capture overlay is open (or use the tray menu) to switch into scroll mode: drag-select a region, then either scroll the target window yourself or click "自動捲動" to have MechMark drive the scrolling for you — it injects wheel ticks, waits for the page to settle, stitches, and repeats until it detects the bottom (or the height cap), then finishes automatically with no further clicks.
+- The stitching engine only ever stitches frames it has first confirmed are motionless (two consecutive identical grabs) — a frame caught mid-scroll-animation is dropped and re-grabbed rather than stitched, which eliminates the ghosting/duplicate-content bands that mid-motion frames used to cause on real pages with smooth-scroll or animated content.
+- Scrolling back to re-read something you already captured no longer duplicates that content: the stitcher recognizes when the current view matches a region it already stitched (whole-image relocalization) and silently tracks your position instead of re-appending, then resumes normal stitching once you scroll past where you left off.
+- The cursor is now excluded from matching decisions (not just from the final image) within a small halo around its position, so hovering over links/cards/tooltips while scrolling — which changes pixels near the cursor — no longer breaks alignment.
+- Auto-scroll no longer takes over your mouse: wheel ticks are delivered directly to the target window without moving the cursor. (On targets that don't accept that delivery, dragging jumps to a brief flicker-and-restore of the cursor instead of parking it in the capture region for the whole session.)
+- Bumped app version to 0.1.4.
+
 ## 2026-07-10
 - Raised the text size upper limit from 28 to 80 (user feedback: too low for large-format annotations).
 - The line width and text size steppers now support typing a value directly — click the number to edit it in place, Enter to apply, Esc to cancel; out-of-range input is clamped to the same limits the +/− buttons enforce.

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<title>MechMark E2E test page — Gmail-like sparse content</title>
+<style>
+  body { background: #fff; color: #202124; font: 14px/1.65 Arial, "Segoe UI", sans-serif; margin: 0; }
+  .page { max-width: 1400px; margin: 0 auto; padding: 24px 40px 200px; }
+  h1 { font-size: 22px; font-weight: 400; }
+  .meta { color: #5f6368; font-size: 12px; margin-bottom: 24px; }
+  .gap { height: 220px; }        /* big whitespace stretches like a real email */
+  .biggap { height: 420px; }
+  ol li { margin: 6px 0; }
+  .quote { border-left: 2px solid #dadce0; padding-left: 14px; color: #3c4043; }
+  .orange { color: #e8710a; font-weight: bold; }
+  .marker { font-family: Consolas, monospace; background: #f1f3f4; padding: 1px 6px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="page" id="page"></div>
+<script>
+// Deterministically generate a long Gmail-like email thread:
+//  - sparse text on white with big whitespace gaps
+//  - numbered "Know Before You Go" lists
+//  - the SAME list duplicated later (forwarded-quote block) to create
+//    the repeated-content ambiguity a real Gmail thread has
+//  - per-paragraph unique markers so misalignment is visually obvious
+const page = document.getElementById('page');
+let html = '<h1>Surabaya - bromo - Ijen - Drop off Malang 3-Day Tour</h1>' +
+  '<div class="meta">Ary Antonius &lt;int.anton09@gmail.com&gt; — 6月28日週日 下午10:46</div>';
+
+function knowList(prefix) {
+  let s = '<div class="orange">Know Before You Go:</div><ol>';
+  const items = [
+    'For reservation, please make the down payment by Credit card, Paypal and balance payment upon arrival.',
+    'Please reconfirm a week before your arrival for make sure you come.',
+    'This is a private tour organized for you and your partner, friends or family.',
+    'You must have a moderate level of fitness as a moderate amount of walking is involved.',
+    'Time in Java and Bali will be 1 hour different, 1 hour faster in Bali.',
+    'When driving and you want to stop for lunch, tell the driver, feel free to take breaks whenever you wish.',
+    'The table in the itinerary is an estimate of the usual travel time.',
+    'This tour is not recommended for pregnant women, people with back problems, or heart problems.',
+    'Health certificate is the main requirement for climbing Ijen.',
+    'Mount Bromo is a friendly destination for families with children, the hiking trail is relatively easy.',
+    'Mount Bromo lies in an open area called Sea of Sand covered with volcanic ashes.',
+    'Bromo tour, sometimes we will start earlier to avoid Jeep traffic jam to the view point.',
+    'If you really want to avoid the crowds, you can discuss it with us.',
+    'Bromo national park regularly monitors the activity of Mount Bromo.',
+    'Mount Bromo and Cemoro Lawang can be pretty chilly before sunrise at 2,329 meters above sea level.',
+    'In Bromo during dry season, the climb to the crater will be very dusty, bring a medical mask.',
+    'When climbing to the Bromo crater, there will be many horses, avoid walking right behind the horse.',
+    'Mount Ijen is not a friendly destination for children under 7 years old.',
+  ];
+  for (let i = 0; i < items.length; i++) {
+    s += `<li><span class="marker">${prefix}-${String(i + 1).padStart(2, '0')}</span> ${items[i]}</li>`;
+  }
+  return s + '</ol>';
+}
+
+html += '<p>Hi Brian,</p>' +
+  '<p>Both Mount Bromo and Mount Ijen are active volcanoes that are a completely different experience. ' +
+  'Mount Bromo is very special with the spectacular sunrise panorama. Landscape of Mount Bromo, Mount Batok, ' +
+  'and Mount Semeru that stand side by side at Bromo Tengger Semeru National Park.</p>' +
+  '<div class="gap"></div>' +
+  '<p><b>Day 1/Oct 4.</b> <span class="marker">SEC-A</span> Surabaya - Madakaripura waterfall Cemoro Lawang</p>' +
+  '<ul><li>09:00 AM - Pick up at hotel in Surabaya</li><li>11:00 AM - Arrive at Madakaripura</li>' +
+  '<li>01:30 PM - Leave Madakaripura</li><li>03:00 PM - Arrive Cemoro lawang</li></ul>' +
+  '<div class="biggap"></div>' +
+  '<p><b>Day 2/Oct 5.</b> <span class="marker">SEC-B</span> Bromo Sunrise Tour - Banyuwangi</p>' +
+  '<ul><li>02:30 AM - Meet our guide and driver</li><li>05:15 AM - Enjoy sunrise mt Bromo</li>' +
+  '<li>07:00 AM - Hike to Mt Bromo 1 km about 30 minutes</li><li>03:30 PM - Arrive at Banyuwangi</li></ul>' +
+  '<div class="gap"></div>' +
+  knowList('ORIG') +
+  '<div class="biggap"></div>' +
+  '<p>Thank you.<br>Best regards,<br>Ary</p>' +
+  '<div class="gap"></div>' +
+  '<p>---------- Forwarded message ---------</p>' +
+  '<div class="quote">' +
+  '<p><span class="marker">SEC-C</span> quoted copy of the same email begins here (this duplication is intentional):</p>' +
+  knowList('QUOT') +          // near-duplicate of the list above — the ambiguity trap
+  '</div>' +
+  '<div class="biggap"></div>' +
+  '<p><span class="marker">SEC-D</span> Hi Ary, quick question, can we swap the Madakaripura waterfall for Tumpak Sewu instead? ' +
+  'If starting from Malang, would this work route-wise?</p>' +
+  '<div class="gap"></div>' +
+  '<p><span class="marker">END-OF-PAGE</span> — bottom marker.</p>';
+
+page.innerHTML = html;
+</script>
+</body>
+</html>

@@ -4,7 +4,8 @@
 import { app, BrowserWindow, protocol, globalShortcut, ipcMain, net, Tray, Menu, nativeImage } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join, normalize, sep } from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Repo root is the parent of electron/. All app:// URLs resolve under here.
@@ -18,6 +19,65 @@ const ROOT = normalize(join(__dirname, '..'));
 if (process.env.MECHMARK_USER_DATA) {
   app.setPath('userData', process.env.MECHMARK_USER_DATA);
 }
+
+// ===== [scroll-debug] Optional scroll-capture E2E/diagnostics rig =====
+// Everything under this banner (here and in capture.js/overlay.js/
+// overlay-preload.cjs/scroll-stitch.js, all tagged with the same
+// `[scroll-debug]` comment prefix) is gated behind env vars that are unset in
+// every normal/production run, so none of it allocates, opens a file, or
+// changes any behaviour unless a developer explicitly opts in:
+//   MECHMARK_SCROLL_DEBUG=1        — master switch: session log file +
+//                                    renderer console forwarding + per-push
+//                                    detail in scroll-stitch.js's lastDebug +
+//                                    stitched PNG/debug-frame JPEG dumps.
+//   MECHMARK_TEST_TRIGGER_MS=<n>   — auto-fires a scroll capture n ms after
+//                                    the main window finishes loading.
+//   MECHMARK_TEST_RECT="x,y,w,h"   — skips the manual drag-select for that
+//                                    auto-fired capture (DIP, relative to the
+//                                    selecting overlay's own top-left).
+//   MECHMARK_TEST_AUTOFINISH_MS=<n> — auto-calls finishCapture() n ms after
+//                                    the scroll capture starts.
+// See capture.js's armAndShow() for how MECHMARK_TEST_RECT/AUTOFINISH_MS/
+// SCROLL_DEBUG become the arm payload's `test` field, and overlay.js's
+// onArm/startScrollCapture for how the renderer consumes it.
+export const SCROLL_DEBUG = !!process.env.MECHMARK_SCROLL_DEBUG;
+let scrollDebugLogPath = null;
+if (SCROLL_DEBUG) {
+  try {
+    const dir = join(tmpdir(), 'mechmark-debug');
+    mkdirSync(dir, { recursive: true });
+    scrollDebugLogPath = join(dir, `session-${Date.now()}.log`);
+    console.log(`[scroll-debug] log: ${scrollDebugLogPath}`);
+  } catch (err) {
+    console.error('[scroll-debug] could not create log file:', err);
+    scrollDebugLogPath = null;
+  }
+}
+/** Append one timestamped line to the scroll-debug session log. No-op (and
+ * cheap: one boolean check) unless MECHMARK_SCROLL_DEBUG is set. Exported so
+ * capture.js (dynamically imported after this module is fully evaluated —
+ * see loadCaptureModule() below) can log into the SAME session file. */
+export function scrollDebugLog(line) {
+  if (!SCROLL_DEBUG || !scrollDebugLogPath) return;
+  try {
+    appendFileSync(scrollDebugLogPath, `[${new Date().toISOString()}] ${line}\n`);
+  } catch { /* best-effort */ }
+}
+export function scrollDebugDir() { return join(tmpdir(), 'mechmark-debug'); }
+if (SCROLL_DEBUG) {
+  // Forward every overlay renderer's console output (overlay.js's
+  // '[push]'/'[scroll-debug] ...' lines) into the same session log, timestamped.
+  // Scoped to overlay windows only (by sourceId) so the main window's own
+  // console noise doesn't dilute the scroll-session log.
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('console-message', (_ev, _level, message, _line, sourceId) => {
+      if (sourceId && sourceId.indexOf('overlay') !== -1) {
+        scrollDebugLog(`[renderer] ${message}`);
+      }
+    });
+  });
+}
+// ===== end [scroll-debug] setup — remaining hookups are inline below =====
 
 // ---- MIME map (must serve ES modules with text/javascript) ----
 const MIME = {
@@ -145,10 +205,10 @@ async function loadCaptureModule() {
   }
   return captureModule;
 }
-async function triggerCapture() {
+async function triggerCapture(opts) {
   const mod = await loadCaptureModule();
   if (mod && typeof mod.startCapture === 'function') {
-    try { await mod.startCapture(getMainWindow()); }
+    try { await mod.startCapture(getMainWindow(), opts); }
     catch (err) { console.error('[mechmark] capture failed:', err); }
   } else {
     console.warn('[mechmark] capture requested but electron/capture.js is not available yet.');
@@ -256,6 +316,7 @@ function createTray() {
   const menu = Menu.buildFromTemplate([
     { label: '顯示 MechMark', click: () => showMainWindow() },
     { label: '截圖', click: () => triggerCapture() },
+    { label: '長截圖', click: () => triggerCapture({ mode: 'scroll' }) },
     { type: 'separator' },
     {
       label: '結束',
@@ -380,6 +441,21 @@ app.whenReady().then(() => {
     });
   });
 
+  // [scroll-debug] E2E rig: MECHMARK_TEST_TRIGGER_MS=<n> auto-fires a scroll
+  // capture n ms after the main window finishes loading, so an orchestrator
+  // can drive the whole capture pipeline with zero manual interaction. Absent
+  // this env var, this listener is never even registered.
+  const testTriggerMs = Number(process.env.MECHMARK_TEST_TRIGGER_MS);
+  if (Number.isFinite(testTriggerMs) && testTriggerMs >= 0) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      scrollDebugLog(`[main] MECHMARK_TEST_TRIGGER_MS=${testTriggerMs}: scheduling auto scroll-capture`);
+      setTimeout(() => {
+        scrollDebugLog('[main] auto-triggering scroll capture');
+        triggerCapture({ mode: 'scroll' });
+      }, testTriggerMs);
+    });
+  }
+
   // Renderer-initiated capture (preload: mechmarkHost.requestCapture()).
   ipcMain.on('mechmark:request-capture', () => { triggerCapture(); });
 
@@ -417,6 +493,13 @@ app.on('before-quit', () => { isQuitting = true; });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  // Kill the auto-scroll wheel-injection helper process (electron/wheel-inject.js),
+  // if it happens to still be alive (endSession() already kills it at the end of
+  // every capture session — this just covers the app quitting while it's idle in
+  // between). No-op if capture.js was never loaded or the helper never started.
+  if (captureModule && typeof captureModule.shutdownAutoScroll === 'function') {
+    try { captureModule.shutdownAutoScroll(); } catch { /* best-effort */ }
+  }
 });
 
 // NOTE: we intentionally do NOT quit on window-all-closed. The app lives in the

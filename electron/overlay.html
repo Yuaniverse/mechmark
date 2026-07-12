@@ -41,6 +41,15 @@
       pointer-events: none;
       display: none;
     }
+    /* Scroll-capture variant: drawn OUTSIDE the selected rect (JS sets the
+       outset left/top/width/height) so the frame never occludes the content
+       being scrolled. No inner effects, and it never eats mouse events. */
+    #sel.scroll-frame {
+      border: 2px solid #4da3ff;
+      box-shadow: none;
+      background: transparent;
+      pointer-events: none;
+    }
     /* Live size readout. */
     #readout {
       position: fixed;
@@ -68,8 +77,104 @@
       border-radius: 8px;
       pointer-events: none;
       z-index: 10;
+      text-align: center;
     }
     body.dragging #hint { display: none; }
+
+    /* Long-screenshot mode badge — only shown pre-drag while mode is 'scroll'. */
+    #mode-badge {
+      position: fixed;
+      top: 16px; left: 50%;
+      transform: translateX(-50%);
+      display: none; /* toggled via JS */
+      align-items: center;
+      padding: 6px 14px;
+      font: 12px/1.3 system-ui, "Segoe UI", sans-serif;
+      color: #eaf2ff;
+      background: rgba(13, 18, 26, 0.88);
+      border: 1px solid rgba(77, 163, 255, 0.55);
+      border-radius: 999px;
+      pointer-events: none;
+      z-index: 20;
+      white-space: nowrap;
+    }
+
+    /* Floating toolbar shown while scroll-capturing. */
+    #scroll-toolbar {
+      position: fixed;
+      display: none; /* toggled to flex via JS */
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      font: 12px/1.3 system-ui, "Segoe UI", sans-serif;
+      color: #eaf2ff;
+      background: rgba(13, 18, 26, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+      user-select: none;
+      -webkit-user-select: none;
+      z-index: 20;
+    }
+    #scroll-toolbar #st-height {
+      font: 12px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace;
+      color: #cfe0f5;
+      white-space: nowrap;
+    }
+    #scroll-toolbar #st-warn {
+      color: #ffb454;
+      white-space: nowrap;
+    }
+    #scroll-toolbar button {
+      appearance: none;
+      -webkit-appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 5px;
+      padding: 5px 12px;
+      font: inherit;
+      color: #eaf2ff;
+      background: rgba(255, 255, 255, 0.08);
+      cursor: pointer;
+    }
+    #scroll-toolbar button:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+    #scroll-toolbar #st-done {
+      border-color: rgba(77, 163, 255, 0.7);
+      background: rgba(77, 163, 255, 0.25);
+    }
+    #scroll-toolbar #st-done:hover {
+      background: rgba(77, 163, 255, 0.4);
+    }
+    /* Auto-scroll toggle: same button chrome as the rest of the toolbar,
+       switching to the existing amber warning tint (matches #st-warn's CSS
+       default color below) only while actually running, so "auto is on" is
+       visible at a glance without introducing a new accent color. */
+    #scroll-toolbar #st-auto.active {
+      border-color: rgba(255, 180, 84, 0.7);
+      background: rgba(255, 180, 84, 0.25);
+    }
+    #scroll-toolbar #st-auto.active:hover {
+      background: rgba(255, 180, 84, 0.4);
+    }
+    #scroll-toolbar button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    /* While scroll-capturing, the frozen shot/scrim/hint/readout/badge all
+       disappear — the target window underneath is what's actually visible,
+       and this window itself must stay fully transparent. */
+    body.scroll-capturing {
+      background: transparent;
+    }
+    body.scroll-capturing #shot,
+    body.scroll-capturing .scrim,
+    body.scroll-capturing #hint,
+    body.scroll-capturing #readout,
+    body.scroll-capturing #mode-badge {
+      display: none !important;
+    }
   </style>
 </head>
 <body>
@@ -80,7 +185,17 @@
   <div class="scrim" id="scrim-right"></div>
   <div id="sel"></div>
   <div id="readout"></div>
-  <div id="hint">Drag to select a region &nbsp;·&nbsp; Esc or right-click to cancel</div>
+  <div id="mode-badge">長截圖模式 — 框選要捲動擷取的區域</div>
+  <div id="scroll-toolbar">
+    <span id="st-height">0 px</span>
+    <button id="st-auto" type="button" disabled>自動捲動</button>
+    <span id="st-warn"></span>
+    <button id="st-done" type="button">完成</button>
+    <button id="st-cancel" type="button">取消</button>
+  </div>
+  <div id="hint">Drag to select a region &nbsp;·&nbsp; Esc or right-click to cancel<br />按 L 切換長截圖模式</div>
+  <video id="cap-video" muted autoplay playsinline style="display:none"></video>
+  <script src="./scroll-stitch.js"></script>
   <script src="./overlay.js"></script>
 </body>
 </html>

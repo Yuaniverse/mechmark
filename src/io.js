@@ -29,10 +29,18 @@ export function renderToCanvas(scene, { scale = 2, pad = 24 } = {}) {
   }
 
   const w = maxX - minX, h = maxY - minY, ox = -minX, oy = -minY;
+  // Guard against runaway canvas dimensions (e.g. a 16000px-tall scroll-stitch
+  // capture at the default scale=2 would ask for a 32000px canvas, which many
+  // browsers/Chromium refuse to allocate). Clamp scale down as needed, but
+  // never below 0.5 so tiny/degenerate w/h don't blow scale up unboundedly.
+  const MAX_DIM = 16384;
+  const clampedScale = w > 0 && h > 0
+    ? Math.max(Math.min(scale, MAX_DIM / w, MAX_DIM / h), 0.5)
+    : scale;
   const cv = document.createElement('canvas');
-  cv.width = Math.ceil(w * scale); cv.height = Math.ceil(h * scale);
+  cv.width = Math.ceil(w * clampedScale); cv.height = Math.ceil(h * clampedScale);
   const ctx = cv.getContext('2d');
-  ctx.setTransform(scale, 0, 0, scale, ox * scale, oy * scale);
+  ctx.setTransform(clampedScale, 0, 0, clampedScale, ox * clampedScale, oy * clampedScale);
   // White backdrop covers the whole output (incl. any margin outside the image).
   // Skipped when the base image carries transparency (background removed) so
   // the exported PNG keeps its alpha channel.

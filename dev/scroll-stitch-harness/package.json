@@ -1,0 +1,4 @@
+{
+  "type": "commonjs",
+  "//": "Scopes this dev harness back to CommonJS; the repo root sets type:module."
+}
