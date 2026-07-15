@@ -51,15 +51,25 @@ function render(ctx, o, env, { preview = false } = {}) {
     const d = norm(sub(end, g.O));
     strokePath(ctx, [add(g.O, scale(d, gap)), add(end, scale(d, over))], { color: col, width: lw });
   }
-  // arc
-  strokePath(ctx, poly, { color: col, width: lw });
+  // arc — in the default (back-to-back) mode the heads point outward and their
+  // bodies reach back INTO the arc, so trim each end to the arrowhead base or
+  // the thick arc pokes past the sharp tips. In arrowsInside mode the bodies
+  // fall outside the arc, so the full arc is drawn.
+  const aL = arrowLen(lw);
+  let arcPoly = poly;
+  if (!o.arrowsInside && r > 0 && Math.abs(g.delta) > 1e-3) {
+    const s = Math.sign(g.delta);
+    const dth = Math.min(aL / r, Math.abs(g.delta) * 0.49); // cap so the arc never inverts
+    arcPoly = arcPolyline(g.O, r, g.a1 + s * dth, g.delta - 2 * s * dth);
+  }
+  strokePath(ctx, arcPoly, { color: col, width: lw });
   // arrows sit ON the arc ends (tangent from the adjacent sample so they hug it)
   if (o.arrowsInside) { // face-to-face along the arc
-    drawIsoArrow(ctx, p1, angleOf(sub(poly[1], p1)), arrowLen(lw), col);
-    drawIsoArrow(ctx, p2, angleOf(sub(poly[poly.length - 2], p2)), arrowLen(lw), col);
+    drawIsoArrow(ctx, p1, angleOf(sub(poly[1], p1)), aL, col);
+    drawIsoArrow(ctx, p2, angleOf(sub(poly[poly.length - 2], p2)), aL, col);
   } else {              // back-to-back (default)
-    drawIsoArrow(ctx, p1, angleOf(sub(p1, poly[1])), arrowLen(lw), col);
-    drawIsoArrow(ctx, p2, angleOf(sub(p2, poly[poly.length - 2])), arrowLen(lw), col);
+    drawIsoArrow(ctx, p1, angleOf(sub(p1, poly[1])), aL, col);
+    drawIsoArrow(ctx, p2, angleOf(sub(p2, poly[poly.length - 2])), aL, col);
   }
   // label just outside the arc midpoint
   const midAng = g.a1 + g.delta / 2;

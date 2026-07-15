@@ -37,14 +37,20 @@ export function drawIsoArrow(ctx, tip, angle, size, color) {
   ctx.translate(tip.x, tip.y);
   ctx.rotate(angle);
   ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(-L, -w);
-  ctx.lineTo(-0.68 * L, 0);
-  ctx.lineTo(-L, w);
+  ctx.moveTo(0, 0);      // tip (the point)
+  ctx.lineTo(-L, -w);    // tail top corner
+  ctx.lineTo(-L, w);     // tail bottom corner (straight base -- no inward barb)
   ctx.closePath();
   ctx.fillStyle = color;
   ctx.fill();
   ctx.restore();
+}
+
+// The base (back centre) of an arrowhead whose tip is at `tip` and which points
+// toward `angle`. Trim a shaft to this point so the line meets the flat base and
+// never runs into — or stops short of — the sharp tip, at any line width.
+export function arrowBase(tip, angle, size) {
+  return add(tip, fromAngle(angle, -size));
 }
 
 export function strokePath(ctx, pts, { color, width, dash = null } = {}) {
@@ -164,10 +170,13 @@ export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, font
   if (labelT != null) {
     const t = labelT;
     const foot = add(a, scale(dir, t));
-    const ext = aLen * 1.2;
+    const ext = aLen * 1.5;
     if (S >= 2 * aLen + 4) {
-      // Arrows fit between the extension lines; line spans out to reach the number.
-      strokePath(ctx, [add(a, scale(dir, Math.min(0, t))), add(a, scale(dir, Math.max(S, t)))], { color, width: lineWidth, dash });
+      // Arrows fit between the extension lines; line spans out to reach the
+      // number. When flipped, the heads point inward from OUTSIDE, so run the
+      // line past each end to carry them (a tail), just like the small case.
+      const lo = flip && atA ? -ext : 0, hi = flip && atB ? S + ext : S;
+      strokePath(ctx, [add(a, scale(dir, Math.min(lo, t))), add(a, scale(dir, Math.max(hi, t)))], { color, width: lineWidth, dash });
       if (flip) { // face-to-face: arrows point inward toward each other
         if (atA) drawIsoArrow(ctx, a, ang, aLen, color);
         if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
@@ -189,21 +198,18 @@ export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, font
 
   const stage = computeDimStage(S, textW, aLen, 6, ends === 'both' ? 2 : 1);
 
-  if (stage === 'normal') {
-    strokePath(ctx, [a, b], { color, width: lineWidth, dash });
-    if (flip) { // face-to-face: arrows point inward toward each other
-      if (atA) drawIsoArrow(ctx, a, ang, aLen, color);
-      if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color);
-    } else {    // back-to-back (default): arrows point outward toward the extension lines
-      if (atA) drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color);
-      if (atB) drawIsoArrow(ctx, b, ang, aLen, color);
-    }
-  }
-  const ext = aLen * 1.2;
+  const ext = aLen * 1.5;
   const numGap = aLen * 0.3 + 4; // gap between the b-arrow and the number
-  if (stage !== 'normal') {
-    // Small dimension: arrows flip OUTSIDE the extension lines, pointing inward.
-    // Only extend past an end that carries an outside arrow.
+  // Arrows point OUTWARD from inside ONLY for a normal-size, un-flipped
+  // dimension. Flipping the arrows — OR a dimension too small to hold inward
+  // heads — puts them OUTSIDE the extension lines pointing in, and the
+  // dimension line must then run PAST each end to carry them (otherwise the
+  // heads float outside with no tail). Both share one rendering.
+  if (stage === 'normal' && !flip) {
+    strokePath(ctx, [a, b], { color, width: lineWidth, dash });
+    if (atA) drawIsoArrow(ctx, a, angleOf(sub(a, b)), aLen, color); // point outward to the extension line
+    if (atB) drawIsoArrow(ctx, b, ang, aLen, color);
+  } else {
     const aOut = atA ? add(a, scale(dir, -ext)) : a;
     // In degrade-2 the number doesn't fit between the lines, so carry it beyond
     // the b end COLLINEAR with the dimension line (standard CAD) and run the
@@ -212,8 +218,8 @@ export function drawDimensionLine(ctx, env, { a, b, text, color, lineWidth, font
       ? add(b, scale(dir, ext + numGap + textW + 2))
       : (atB ? add(b, scale(dir, ext)) : b);
     strokePath(ctx, [aOut, bOut], { color, width: lineWidth, dash });
-    if (atA) drawIsoArrow(ctx, a, ang, aLen, color);                // at a, pointing inward (+dir)
-    if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // at b, pointing inward (-dir)
+    if (atA) drawIsoArrow(ctx, a, ang, aLen, color);                // outside, pointing inward (+dir)
+    if (atB) drawIsoArrow(ctx, b, angleOf(sub(a, b)), aLen, color); // outside, pointing inward (-dir)
   }
 
   let labelPos = center;

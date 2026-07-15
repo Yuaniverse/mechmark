@@ -42,6 +42,9 @@
         }
       ]
     },
+    "portable": {
+      "artifactName": "${productName} Portable ${version}.${ext}"
+    },
     "nsis": {
       "oneClick": true,
       "perMachine": false,

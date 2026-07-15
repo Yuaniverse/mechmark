@@ -3,7 +3,7 @@
 // number auto-prefixed 'Ø'. Double-arrow line through the centre.
 
 import { sub, add, scale, norm, dist, angleOf, fromAngle, circleFrom3Points } from '../geom.js';
-import { strokePath, drawIsoArrow, arrowLen, drawLabel, measureLabel, computeDimStage } from '../draw.js';
+import { strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel, computeDimStage } from '../draw.js';
 import * as style from '../style.js';
 
 function fit(o) { return circleFrom3Points(o.p1, o.p2, o.p3); }
@@ -33,26 +33,17 @@ function render(ctx, o, env, { ghost = false } = {}) {
   const stage = computeDimStage(2 * c.r, textW, aLen);
   const fitsInside = stage === 'normal';
   const outside = !!o.labelPos || !fitsInside;   // small circle → number auto-outside (#2)
-  if (fitsInside) {
-    strokePath(ctx, [e1, e2], { color: col, width: lw });
-    if (o.arrowsInside) { // face-to-face: point inward toward the centre
-      drawIsoArrow(ctx, e1, o.angle, aLen, col);
-      drawIsoArrow(ctx, e2, angleOf(sub(e1, e2)), aLen, col);
-    } else {              // back-to-back (default): point outward to the circle
-      drawIsoArrow(ctx, e1, angleOf(sub(e1, e2)), aLen, col);
-      drawIsoArrow(ctx, e2, o.angle, aLen, col);
-    }
-  } else {
-    const o1 = add(e1, scale(dir, -aLen * 1.3)), o2 = add(e2, scale(dir, aLen * 1.3));
-    strokePath(ctx, [o1, o2], { color: col, width: lw });
-    if (o.arrowsInside) { // honour the R flip even on the small-circle degrade path
-      drawIsoArrow(ctx, e1, angleOf(sub(e1, e2)), aLen, col);
-      drawIsoArrow(ctx, e2, o.angle, aLen, col);
-    } else {
-      drawIsoArrow(ctx, e1, o.angle, aLen, col);
-      drawIsoArrow(ctx, e2, angleOf(sub(e1, e2)), aLen, col);
-    }
-  }
+  // Arrow directions. fitsInside default is back-to-back (point outward to the
+  // circle); the degrade path flips them outside pointing inward. arrowsInside
+  // inverts whichever is current. The shaft always runs between the two
+  // arrowhead BASES so neither tip is pierced (fitsInside) nor left dangling
+  // past the tip (degrade) — correct for both arrow orientations.
+  const out = angleOf(sub(e1, e2)); // outward at e1 (away from e2); e2 outward = o.angle
+  const a1 = fitsInside ? (o.arrowsInside ? o.angle : out) : (o.arrowsInside ? out : o.angle);
+  const a2 = fitsInside ? (o.arrowsInside ? out : o.angle) : (o.arrowsInside ? o.angle : out);
+  strokePath(ctx, [arrowBase(e1, a1, aLen), arrowBase(e2, a2, aLen)], { color: col, width: lw });
+  drawIsoArrow(ctx, e1, a1, aLen, col);
+  drawIsoArrow(ctx, e2, a2, aLen, col);
   // label: dragged position, else centre (fits) or collinear just outside (small)
   const labelPos = o.labelPos
     || (fitsInside ? { ...c.center }

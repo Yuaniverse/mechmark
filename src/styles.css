@@ -158,6 +158,15 @@ body {
 .btn-secondary:hover { background: #eef0f3; }
 .btn-primary { background: var(--primary-btn); color: #fff; font-weight: 600; }
 .btn-primary:hover { background: #2b313f; }
+/* 截圖：Electron 專屬，刻意做顯眼一點（靛藍實色 + 微陰影），跟其他工具鈕區隔 */
+.btn-capture {
+  display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
+  border-radius: 7px; font-size: 13px; cursor: pointer; border: none;
+  background: var(--accent); color: #fff; font-weight: 600;
+  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.35);
+}
+.btn-capture:hover { background: #4338ca; }
+.btn-capture:active { background: #3730a3; }
 
 /* ===== Body ===== */
 .body { flex: 1; display: flex; min-height: 0; }

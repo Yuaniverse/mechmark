@@ -400,6 +400,16 @@ function createMainWindow() {
 }
 
 // ---- App lifecycle ----
+// Screen-capture path fix: on this class of machine (hybrid GPU / VM / RDP /
+// some display drivers) Chromium's DXGI Desktop Duplication capturer fails
+// ("DxgiDuplicatorController failed to capture desktop") and burns several
+// 500ms retry timeouts on EVERY desktopCapturer.getSources() call before
+// falling back to the GDI capturer — making capture take 5-7s. Disabling
+// hardware acceleration makes Chromium use the GDI capturer directly, removing
+// the retry stalls. This is a 2D-canvas annotation app, so the GPU-accel loss
+// has negligible impact on rendering.
+app.disableHardwareAcceleration();
+
 // Single-instance: with the app living in the tray, a second launch should just
 // surface the existing window rather than start a duplicate process.
 const gotLock = app.requestSingleInstanceLock();

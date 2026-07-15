@@ -199,6 +199,7 @@ async function captureDisplays() {
     thumbnailSize: { width: maxW, height: maxH },
   });
   const tSources = Date.now();
+  console.log(`[mechmark][diag] getSources thumb=${maxW}x${maxH} sources=${sources.length} took=${tSources - t0}ms`);
 
   const byDisplayId = new Map();
   const usedSources = new Set();
@@ -1071,9 +1072,53 @@ export function prewarmCapture() {
   // used to be warm and the rest paid the cold-start cost at first hotkey.
   ensurePool(Math.max(1, screen.getAllDisplays().length));
   // Warm desktopCapturer's internal pipeline with a 1px probe (result ignored).
+  const t1 = Date.now();
   desktopCapturer
     .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+    .then(() => {
+      console.log(`[mechmark][diag] prewarm 1x1 probe took=${Date.now() - t1}ms`);
+      // [diag] Also time a FULL-RES probe to learn whether the multi-second cost
+      // is one-time pipeline init (this makes the next real capture fast) or a
+      // genuine per-call cost (this stays slow every time).
+      let maxW = 0, maxH = 0;
+      for (const d of screen.getAllDisplays()) {
+        const sf = d.scaleFactor || 1;
+        maxW = Math.max(maxW, Math.round(d.bounds.width * sf));
+        maxH = Math.max(maxH, Math.round(d.bounds.height * sf));
+      }
+      const t2 = Date.now();
+      return desktopCapturer
+        .getSources({ types: ['screen'], thumbnailSize: { width: maxW, height: maxH } })
+        .then(() => console.log(`[mechmark][diag] prewarm full-res ${maxW}x${maxH} probe took=${Date.now() - t2}ms`));
+    })
     .catch(() => { /* best-effort */ });
+}
+
+// Hide a window and wait until it has actually left the screen. hide() only
+// flips the visibility flag synchronously; on Windows the DWM compositor can
+// take another frame or two to paint the window away, so a screenshot grabbed
+// too soon still contains it. There is no Electron event for "compositor has
+// repainted", so we combine the two signals we do have — the window's own
+// 'hide' event (Electron has processed the request) plus a short settle delay
+// for the compositor — and cap the whole wait so a dropped event can never
+// stall a capture.
+function hideAndSettle(win, { settleMs = 180, capMs = 500 } = {}) {
+  if (!win || win.isDestroyed() || !win.isVisible()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    let settleTimer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (settleTimer) clearTimeout(settleTimer);
+      win.removeListener('hide', onHide);
+      resolve();
+    };
+    const onHide = () => { settleTimer = setTimeout(finish, settleMs); };
+    win.once('hide', onHide);
+    setTimeout(finish, capMs); // hard cap: a dropped 'hide' can never stall capture
+    win.hide();
+  });
 }
 
 /**
@@ -1088,7 +1133,14 @@ export async function startCapture(mainWindow, opts = {}) {
   installIpc();
   debugFrameCount = 0; // [scroll-debug] fresh 60-frame budget per capture session
 
-  const t0 = Date.now();
+  // Hide the main window BEFORE grabbing the screenshot. captureDisplays()
+  // snapshots the desktop to build the overlay's frozen background; if MechMark
+  // is still on screen it gets baked into that surface and the user ends up
+  // framing (and screenshotting) their own window. See hideAndSettle() for why
+  // this waits rather than just calling hide().
+  await hideAndSettle(mainWindow);
+
+  const t0 = Date.now(); // after the hide/settle wait, so the timing log reflects capture only
   const { displays, byDisplayId, timing } = await captureDisplays();
   if (byDisplayId.size === 0) {
     console.warn('[mechmark] capture: no display screenshots available.');
@@ -1107,14 +1159,9 @@ export async function startCapture(mainWindow, opts = {}) {
     return;
   }
 
-  // Only the displays we actually have a shot for get an overlay.
+  // Only the displays we actually have a shot for get an overlay. (The main
+  // window was already hidden above, before the capture snapshot was taken.)
   const targets = displays.filter((d) => byDisplayId.has(d.id));
-
-  // Hide the main window so it is not part of the frozen capture surface and
-  // does not steal the overlay's always-on-top z-order.
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.hide();
-  }
 
   ensurePool(targets.length);
   session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal' };

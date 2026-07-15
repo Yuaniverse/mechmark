@@ -3,7 +3,7 @@
 // angle → click locks → number auto-prefixed 'R'. Fit points stay draggable.
 
 import { sub, add, scale, norm, dist, angleOf, fromAngle, circleFrom3Points } from '../geom.js';
-import { strokePath, drawIsoArrow, arrowLen, drawLabel, measureLabel } from '../draw.js';
+import { strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel } from '../draw.js';
 import * as style from '../style.js';
 
 function fit(o) { return circleFrom3Points(o.p1, o.p2, o.p3); }
@@ -31,8 +31,10 @@ function render(ctx, o, env, { ghost = false } = {}) {
   const textW = o.text ? measureLabel(ctx, o.text, fs) : 0;
   const fits = c.r > textW + aL * 1.5;        // does the number fit inside, along the radius?
   const outside = !!o.labelPos || !fits;      // small circle → auto-place outside (#2)
-  // radius line (extend a little past the arc when small) + single arrow at the arc
-  strokePath(ctx, [c.center, add(c.center, fromAngle(o.angle, fits ? c.r : c.r + aL * 1.4))], { color: col, width: lw });
+  // radius line from the centre to the arrowhead base (keeps the tip sharp) +
+  // single arrow at the arc. When the arrow is longer than the radius the base
+  // would fall behind the centre, so drop the shaft and show the arrow alone.
+  if (c.r > aL) strokePath(ctx, [c.center, arrowBase(arc, o.angle, aL)], { color: col, width: lw });
   drawIsoArrow(ctx, arc, o.angle, aL, col);
   // label: dragged position, else inside (fits) or collinear just outside (small)
   const labelPos = o.labelPos

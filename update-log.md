@@ -1,5 +1,9 @@
 # Update Log
 
+## 2026-07-13
+- Added a screenshot button to the top toolbar (right cluster, before the open-file icon), styled as a prominent indigo pill so it stands out from the neutral icon buttons. Clicking it runs the same capture flow as the global hotkey / tray screenshot item: it hides the MechMark window, dims the screen with a drag-select overlay, and loads whatever region you frame back into the canvas. The button only appears in the Electron desktop build (hidden in the browser dev build, which has no capture capability).
+- Fixed the main window getting baked into the capture surface: the desktopCapturer snapshot that becomes the overlay frozen background was being taken *before* the window was hidden, so framing anything captured MechMark own window. The window is now hidden first (and given a short beat to actually leave the screen, since hide() is asynchronous on Windows) before the snapshot is taken. This affected the hotkey/tray capture too, not just the new button.
+
 ## 2026-07-12
 - Added long-screenshot (scroll capture) support. Press `L` while a normal capture overlay is open (or use the tray menu) to switch into scroll mode: drag-select a region, then either scroll the target window yourself or click "自動捲動" to have MechMark drive the scrolling for you — it injects wheel ticks, waits for the page to settle, stitches, and repeats until it detects the bottom (or the height cap), then finishes automatically with no further clicks.
 - The stitching engine only ever stitches frames it has first confirmed are motionless (two consecutive identical grabs) — a frame caught mid-scroll-animation is dropped and re-grabbed rather than stitched, which eliminates the ghosting/duplicate-content bands that mid-motion frames used to cause on real pages with smooth-scroll or animated content.

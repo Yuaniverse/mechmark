@@ -489,7 +489,17 @@ document.getElementById('btn-copy').addEventListener('click', async () => {
   try { await copyToClipboard(scene); toast('已複製到剪貼簿'); }
   catch { toast('複製失敗', true); }
 });
-document.getElementById('btn-save').addEventListener('click', () => { savePNG(scene, currentFilename()); toast('已儲存 PNG'); });
+document.getElementById('btn-save').addEventListener('click', async () => {
+  try { await savePNG(scene, currentFilename()); toast('已儲存 PNG'); }
+  catch { toast('儲存失敗', true); }
+});
+// 截圖按鈕（Electron 專屬）：隱藏主視窗 → 觸發框選截圖（與全域快捷鍵同一條流程）。
+// 主程序 startCapture() 會 hide() 主視窗、截圖完成後自動 restore/show 回來。
+const btnCapture = document.getElementById('btn-capture');
+if (btnCapture && window.mechmarkHost?.isElectron) {
+  btnCapture.hidden = false;
+  btnCapture.addEventListener('click', () => { window.mechmarkHost.requestCapture(); });
+}
 // Toast: feedback for actions triggered off-canvas (hotkeys) or whose button
 // may be scrolled out of view — doesn't rely on the user looking at a button (#4).
 let toastTimer = 0;
@@ -732,7 +742,9 @@ document.addEventListener('keydown', (e) => {
     scene.redo(); app.requestRender(); return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-    e.preventDefault(); savePNG(scene, currentFilename()); toast('已儲存 PNG'); return;
+    e.preventDefault();
+    savePNG(scene, currentFilename()).then(() => toast('已儲存 PNG')).catch(() => toast('儲存失敗', true));
+    return;
   }
   // Copy / paste / duplicate objects. Image paste stays on the OS 'paste' event
   // below; Ctrl+V here only fires when the internal object clipboard is non-empty.

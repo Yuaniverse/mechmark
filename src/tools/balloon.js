@@ -7,7 +7,7 @@
 // number for the next one); it stays manually editable.
 
 import { sub, add, scale, norm, dist, angleOf, distToSegment, bboxOf } from '../geom.js';
-import { drawIsoArrow, arrowLen, measureLabel, setFont, strokePath } from '../draw.js';
+import { drawIsoArrow, arrowBase, arrowLen, measureLabel, setFont, strokePath } from '../draw.js';
 import * as style from '../style.js';
 
 // Balloon radius hugs the number (min keeps single digits round).
@@ -44,8 +44,12 @@ function render(ctx, o, env, { ghost = false } = {}) {
   if (o.arrow && o.target) {
     const d = norm(sub(o.target, c));
     if (isFinite(d.x) && dist(o.target, c) > r + 1) {
-      strokePath(ctx, [add(c, scale(d, r)), o.target], { color: col, width: lw });
-      drawIsoArrow(ctx, o.target, angleOf(sub(o.target, c)), arrowLen(lw), col);
+      const ang = angleOf(sub(o.target, c)), aL = arrowLen(lw);
+      // Stop the leader at the arrowhead base — the plain-triangle head has no
+      // barb notch to hide a shaft driven into the sharp tip. Skip the shaft
+      // entirely when the target is too close to leave room for it.
+      if (dist(o.target, c) > r + aL) strokePath(ctx, [add(c, scale(d, r)), arrowBase(o.target, ang, aL)], { color: col, width: lw });
+      drawIsoArrow(ctx, o.target, ang, aL, col);
     }
   }
   // Balloon: white fill so the number reads over the screenshot, coloured ring.

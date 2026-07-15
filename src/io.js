@@ -5,7 +5,17 @@ import { typeFor } from './registry.js';
 // Output covers the base image AND any annotations — the canvas extends beyond
 // the captured screenshot to include elements placed outside it. When there's
 // no captured image, output covers the annotation content bounds.
-export function renderToCanvas(scene, { scale = 2, pad = 24 } = {}) {
+export function renderToCanvas(scene, { scale, pad = 24 } = {}) {
+  // Two conflicting needs reconciled by LAYERING (see the base-image branch below):
+  //  • base screenshot (raster) must stay 1:1 — no bilinear resample — so it looks
+  //    as sharp as the native Windows Snipping Tool;
+  //  • vector annotations must be SUPERSAMPLED so lines/arrows/numbers are crisp.
+  // With a base image we draw the base on a 1x canvas (nearest-neighbor) and the
+  // annotations on a separate SSx canvas, then composite the annotation layer down
+  // onto the 1x base — final output is 1x, pixel size == the original capture.
+  // Pure-vector output (no base) has nothing to keep 1:1, so it renders at 2x.
+  // An explicit `scale` arg still forces the legacy single-canvas path.
+  const SS = 2; // annotation supersample factor (base-image layered path)
   // Union of all annotation bounds (world space).
   let bb = null;
   for (const o of scene.objects) {
@@ -28,36 +38,153 @@ export function renderToCanvas(scene, { scale = 2, pad = 24 } = {}) {
     minX = bb.minX - pad; minY = bb.minY - pad; maxX = bb.maxX + pad; maxY = bb.maxY + pad;
   }
 
+  // Snap the export rect to the integer pixel grid. This keeps the base image at
+  // an integer device offset (so smoothing-off drawing places it on whole pixels,
+  // never sub-pixel-shifted relative to the annotation layer) and makes w/h/ox/oy
+  // integers, which is what keeps the two layers aligned to within 0px.
+  minX = Math.floor(minX); minY = Math.floor(minY);
+  maxX = Math.ceil(maxX); maxY = Math.ceil(maxY);
   const w = maxX - minX, h = maxY - minY, ox = -minX, oy = -minY;
   // Guard against runaway canvas dimensions (e.g. a 16000px-tall scroll-stitch
-  // capture at the default scale=2 would ask for a 32000px canvas, which many
-  // browsers/Chromium refuse to allocate). Clamp scale down as needed, but
-  // never below 0.5 so tiny/degenerate w/h don't blow scale up unboundedly.
+  // capture at 2x would ask for a 32000px canvas, which many browsers/Chromium
+  // refuse to allocate — returning a blank canvas and failing silently).
   const MAX_DIM = 16384;
-  const clampedScale = w > 0 && h > 0
-    ? Math.max(Math.min(scale, MAX_DIM / w, MAX_DIM / h), 0.5)
-    : scale;
-  const cv = document.createElement('canvas');
-  cv.width = Math.ceil(w * clampedScale); cv.height = Math.ceil(h * clampedScale);
-  const ctx = cv.getContext('2d');
-  ctx.setTransform(clampedScale, 0, 0, clampedScale, ox * clampedScale, oy * clampedScale);
-  // White backdrop covers the whole output (incl. any margin outside the image).
-  // Skipped when the base image carries transparency (background removed) so
-  // the exported PNG keeps its alpha channel.
-  if (!scene.imageHasAlpha) { ctx.fillStyle = '#ffffff'; ctx.fillRect(minX, minY, w, h); }
-  if (scene.baseImage) ctx.drawImage(scene.baseImage, 0, 0, scene.imageSize.w, scene.imageSize.h);
 
   const env = {
     px: (n) => n, accent: '#4f46e5', isSelected: () => false, typeFor,
-    style: null, zoom: 1, ctx,
+    style: null, zoom: 1,
   };
-  for (const o of scene.objects) typeFor(o.kind)?.draw?.(ctx, o, env);
+
+  // Opaque white backdrop, painted over the WHOLE device canvas in device space
+  // (not world space) so a canvas size rounded up from a fractional world size
+  // never leaves a transparent seam on the right/bottom edge. Skipped when the
+  // base carries alpha, so a background-removed capture keeps its transparency.
+  const fillBackdrop = (ctx) => {
+    if (scene.imageHasAlpha) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.restore();
+  };
+  // Base capture drawn with resampling OFF so it stays bit-faithful. The caller
+  // installs the world transform first; smoothing is restored to its prior value
+  // so later annotation drawing is unaffected.
+  const drawBase = (ctx) => {
+    if (!scene.baseImage) return;
+    const prev = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(scene.baseImage, 0, 0, scene.imageSize.w, scene.imageSize.h);
+    ctx.imageSmoothingEnabled = prev;
+  };
+  const drawObjects = (ctx, list) => {
+    for (const o of list) typeFor(o.kind)?.draw?.(ctx, o, { ...env, ctx });
+  };
+
+  // ---- LAYERED PATH: base screenshot present, caller didn't force a scale ----
+  // Base drawn 1:1 with smoothing OFF (nearest-neighbor) -> the capture stays
+  // bit-faithful and razor sharp. Vector annotations drawn on a separate SSx
+  // canvas -> supersampled crisp, then composited down onto the 1x base. Final
+  // output is 1x, so the exported pixel size equals the original capture.
+  if (scene.baseImage && scale == null) {
+    // Shrink the whole output uniformly if the capture is larger than a canvas
+    // may be. fit === 1 for normal captures (base stays pixel-exact); fit < 1
+    // only for oversized (>16384px) captures, where a scaled-but-visible export
+    // beats a blank one.
+    const fit = Math.min(1, MAX_DIM / w, MAX_DIM / h);
+    const outW = Math.max(1, Math.round(w * fit));
+    const outH = Math.max(1, Math.round(h * fit));
+
+    const cv = document.createElement('canvas');
+    cv.width = outW; cv.height = outH;
+    const ctx = cv.getContext('2d');
+    fillBackdrop(ctx);
+    ctx.setTransform(fit, 0, 0, fit, ox * fit, oy * fit);
+    if (fit === 1) {
+      drawBase(ctx); // pixel-exact, no resampling
+    } else {
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(scene.baseImage, 0, 0, scene.imageSize.w, scene.imageSize.h);
+    }
+
+    // Nothing to annotate → the base canvas IS the export. Skips allocating and
+    // compositing a full-size supersampled layer for the common pure-screenshot
+    // export.
+    if (!scene.objects.length) return cv;
+
+    // Supersample factor, clamped so the offscreen layer also stays within MAX_DIM.
+    const ss = Math.max(Math.min(SS, MAX_DIM / outW, MAX_DIM / outH), 1);
+
+    // The highlighter blends with 'multiply', which needs the real backdrop
+    // underneath it — on a transparent offscreen layer multiply is a no-op and
+    // the stroke washes lines out instead of tinting them. So walk the objects in
+    // z-order and split them into runs: highlighter runs are drawn straight onto
+    // the base canvas (correct multiply against base + already-composited marks),
+    // other runs are supersampled on an offscreen layer and composited down.
+    // Sequencing the runs onto `cv` reproduces the live editor's exact paint order.
+    let layer = null, lctx = null;
+    const compositeVectors = (list) => {
+      if (!list.length) return;
+      if (!layer) {
+        layer = document.createElement('canvas');
+        layer.width = Math.ceil(outW * ss); layer.height = Math.ceil(outH * ss);
+        lctx = layer.getContext('2d');
+      } else {
+        lctx.setTransform(1, 0, 0, 1, 0, 0);
+        lctx.clearRect(0, 0, layer.width, layer.height);
+      }
+      // world -> layer device px: (world + offset) * fit * ss
+      lctx.setTransform(ss * fit, 0, 0, ss * fit, ox * ss * fit, oy * ss * fit);
+      drawObjects(lctx, list);
+      // Composite the USED region [0, outW*ss] down to [0, outW] — an exact 1/ss
+      // map, so a fractional ss (from clamping) can't drift the annotations off
+      // the base. (A plain drawImage(layer, 0, 0, outW, outH) would stretch the
+      // ceil-padded layer width and shift everything toward the top-left.)
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(layer, 0, 0, outW * ss, outH * ss, 0, 0, outW, outH);
+    };
+    const drawHighlight = (list) => {
+      ctx.setTransform(fit, 0, 0, fit, ox * fit, oy * fit);
+      drawObjects(ctx, list);
+    };
+
+    let run = [];
+    let runIsHl = scene.objects[0].kind === 'highlighter';
+    const flush = () => {
+      if (!run.length) return;
+      if (runIsHl) drawHighlight(run); else compositeVectors(run);
+      run = [];
+    };
+    for (const o of scene.objects) {
+      const isHl = o.kind === 'highlighter';
+      if (isHl !== runIsHl) { flush(); runIsHl = isHl; }
+      run.push(o);
+    }
+    flush();
+    return cv;
+  }
+
+  // ---- LEGACY SINGLE-CANVAS PATH: no base image, or caller forced a scale ----
+  const s = scale ?? 2;
+  const clampedScale = w > 0 && h > 0
+    ? Math.max(Math.min(s, MAX_DIM / w, MAX_DIM / h), 0.5)
+    : s;
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.ceil(w * clampedScale));
+  cv.height = Math.max(1, Math.ceil(h * clampedScale));
+  const ctx = cv.getContext('2d');
+  fillBackdrop(ctx);
+  ctx.setTransform(clampedScale, 0, 0, clampedScale, ox * clampedScale, oy * clampedScale);
+  drawBase(ctx);
+  drawObjects(ctx, scene.objects);
   return cv;
 }
 
 export async function copyToClipboard(scene) {
   const cv = renderToCanvas(scene);
   const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+  if (!blob) throw new Error('PNG 產生失敗（圖片可能過大）');
   if (navigator.clipboard && window.ClipboardItem) {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
     return true;
@@ -65,15 +192,18 @@ export async function copyToClipboard(scene) {
   throw new Error('Clipboard image API unavailable');
 }
 
-export function savePNG(scene, filename = 'mechmark.png') {
+// Resolves only once the blob has actually been produced and the download
+// triggered — a null blob (oversized canvas / out of memory) rejects so callers
+// don't show a "saved" toast for a file that was never written.
+export async function savePNG(scene, filename = 'mechmark.png') {
   const cv = renderToCanvas(scene);
-  cv.toBlob((blob) => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }, 'image/png');
+  const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+  if (!blob) throw new Error('PNG 產生失敗（圖片可能過大）');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ---- HEIC/HEIF decode (Chromium has no native decoder for these) ----
