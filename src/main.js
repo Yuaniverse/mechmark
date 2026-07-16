@@ -522,7 +522,7 @@ const TOOL_HINTS = {
   select: '點擊選取、拖曳移動；Delete 刪除、Ctrl+D 複製',
   crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
   bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消',
-  linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置 → 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
+  linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置（Tab 切換水平/垂直）→ 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
   angle: '依序點兩條邊共 4 點 → 移動設定圓弧半徑 → 點擊鎖定 → 輸入角度',
   radius: '點圓周上 3 點定圓 → 輸入半徑',
   diameter: '點圓周上 3 點定圓 → 輸入直徑',
@@ -589,6 +589,7 @@ function renderHelpPanel() {
     helpRow('暫時反轉正交鎖定', '按住 Shift'),
     helpRow('翻轉箭頭方向（選取模式，有選取時）', 'R'),
     helpRow('切換標註箭頭單／雙向', 'E'),
+    helpRow('線性標尺：切換水平/垂直方向', 'Tab'),
     helpRow('取消目前操作 / 關閉本面板', 'Esc'),
   ].join('');
 

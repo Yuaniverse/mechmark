@@ -1,5 +1,8 @@
 # Update Log
 
+## 2026-07-16
+- Linear dimension (and chain dimension, which shares the same tool): while dragging the offset after the second click, press Tab to toggle the dimension axis horizontal ↔ vertical, without needing to redo the two measured-point clicks (if the dimension started aligned/diagonal with ortho off, the first Tab snaps it to horizontal, then further Tabs alternate normally). The offset re-snaps to the same cursor position under the new axis, so the preview updates live. Status bar hint and the F1 keyboard-shortcuts overlay now mention this Tab shortcut too.
+
 ## 2026-07-13
 - Added a screenshot button to the top toolbar (right cluster, before the open-file icon), styled as a prominent indigo pill so it stands out from the neutral icon buttons. Clicking it runs the same capture flow as the global hotkey / tray screenshot item: it hides the MechMark window, dims the screen with a drag-select overlay, and loads whatever region you frame back into the canvas. The button only appears in the Electron desktop build (hidden in the browser dev build, which has no capture capability).
 - Fixed the main window getting baked into the capture surface: the desktopCapturer snapshot that becomes the overlay frozen background was being taken *before* the window was hidden, so framing anything captured MechMark own window. The window is now hidden first (and given a short beat to actually leave the screen, since hide() is asynchronous on Windows) before the snapshot is taken. This affected the hotkey/tray capture too, not just the new button.

@@ -234,6 +234,7 @@ export const tool = {
       st.b = { ...p };
       st.axis = chooseAxis(st.a, st.b, env.orthoLock);
       st.level = levelFrom(st.a, st.b, st.axis, p);
+      st._cur = { ...p }; // fallback cursor for Tab-cycling before any pointer move
       st.stage = 2;
       return;
     }
@@ -247,11 +248,22 @@ export const tool = {
   onPointerMove(p, env) {
     if (!st) return;
     if (st.stage === 1) st._preview = { ...p };
-    else if (st.stage === 2) st.level = levelFrom(st.a, st.b, st.axis, p);
+    else if (st.stage === 2) { st._cur = { ...p }; st.level = levelFrom(st.a, st.b, st.axis, p); }
     else if (st.stage === 'chain') st.b = { ...p };
   },
   onKeyDown(ev) {
     if (ev.key === 'Escape' && st) { reset(); return true; } // cancel / break the chain
+    // Tab toggles the dimension axis horizontal <-> vertical while dragging the
+    // offset (stage 2), so the preview re-snaps without re-clicking A/B. Starting
+    // from 'aligned' (ortho off), indexOf is -1 so the first Tab lands on
+    // 'horizontal' ((-1+1)%2 === 0), then alternates normally from there.
+    if (ev.key === 'Tab' && st && st.stage === 2) {
+      ev.preventDefault();
+      const order = ['horizontal', 'vertical'];
+      st.axis = order[(order.indexOf(st.axis) + 1) % order.length];
+      st.level = levelFrom(st.a, st.b, st.axis, st._cur || st.b);
+      return true;
+    }
     return false;
   },
   drawPreview(ctx, env) {
