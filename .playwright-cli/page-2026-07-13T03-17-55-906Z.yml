@@ -1,0 +1,142 @@
+- generic [ref=e2]:
+  - generic [ref=e3]:
+    - generic [ref=e5]: MechMark
+    - generic [ref=e107]: v0.1.4
+    - generic [ref=e6]: 未命名截圖
+    - generic [ref=e7]:
+      - button "最小化" [ref=e8] [cursor=pointer]:
+        - img [ref=e9]
+      - button "最大化" [ref=e10] [cursor=pointer]:
+        - img [ref=e11]
+      - button "關閉" [ref=e13] [cursor=pointer]:
+        - img [ref=e14]
+  - generic [ref=e16]:
+    - generic [ref=e17]:
+      - generic [ref=e18]:
+        - generic [ref=e19]: 線粗
+        - generic [ref=e20]:
+          - button "−" [ref=e21] [cursor=pointer]
+          - generic [ref=e22]: "3"
+          - button "+" [active] [ref=e23] [cursor=pointer]
+      - generic [ref=e25]:
+        - generic [ref=e26]: 文字
+        - generic [ref=e27]:
+          - button "−" [ref=e28] [cursor=pointer]
+          - generic [ref=e29]: "15"
+          - button "+" [ref=e30] [cursor=pointer]
+      - generic [ref=e32]:
+        - button "紅" [ref=e33] [cursor=pointer]
+        - button "藍" [ref=e34] [cursor=pointer]
+        - button "綠" [ref=e35] [cursor=pointer]
+        - button "黃" [ref=e36] [cursor=pointer]
+        - button "黑" [ref=e37] [cursor=pointer]
+        - button "白" [ref=e38] [cursor=pointer]
+        - button "自訂顏色" [ref=e39] [cursor=pointer]
+      - generic [ref=e41]:
+        - button [ref=e42] [cursor=pointer]:
+          - img [ref=e43]
+        - button [ref=e44] [cursor=pointer]:
+          - img [ref=e45]
+      - generic [ref=e47]:
+        - generic [ref=e48]: 填滿
+        - button "無填滿" [ref=e49] [cursor=pointer]
+        - button "紅" [ref=e50] [cursor=pointer]
+        - button "藍" [ref=e51] [cursor=pointer]
+        - button "綠" [ref=e52] [cursor=pointer]
+        - button "黃" [ref=e53] [cursor=pointer]
+        - button "黑" [ref=e54] [cursor=pointer]
+        - button "白" [ref=e55] [cursor=pointer]
+      - generic [ref=e57]:
+        - button "Ø" [ref=e58] [cursor=pointer]
+        - button "→" [ref=e59] [cursor=pointer]
+        - button "±" [ref=e60] [cursor=pointer]
+        - button "°" [ref=e61] [cursor=pointer]
+        - button "⌀" [ref=e62] [cursor=pointer]
+    - generic [ref=e63]:
+      - button "截圖" [ref=e64] [cursor=pointer]:
+        - img [ref=e65]
+        - text: 截圖
+      - button "開啟圖檔" [ref=e67] [cursor=pointer]:
+        - img [ref=e68]
+      - button "開新檔（清空圖片與標註）" [ref=e70] [cursor=pointer]:
+        - img [ref=e71]
+      - button "清除所有標註" [ref=e73] [cursor=pointer]:
+        - img [ref=e74]
+      - button "復原 (Ctrl+Z)" [disabled] [ref=e76]:
+        - img [ref=e77]
+      - button "重做 (Ctrl+Y)" [disabled] [ref=e79]:
+        - img [ref=e80]
+      - button "複製" [ref=e82] [cursor=pointer]:
+        - img [ref=e83]
+        - text: 複製
+      - button "存 PNG" [ref=e85] [cursor=pointer]:
+        - img [ref=e86]
+        - text: 存 PNG
+  - generic [ref=e88]:
+    - generic [ref=e89]:
+      - button "V" [ref=e108] [cursor=pointer]:
+        - img [ref=e109]
+        - generic [ref=e111]: V
+      - button "X" [ref=e112] [cursor=pointer]:
+        - img [ref=e113]
+        - generic [ref=e115]: X
+      - button "W" [ref=e116] [cursor=pointer]:
+        - img [ref=e117]
+        - generic [ref=e119]: W
+      - button "D" [ref=e121] [cursor=pointer]:
+        - img [ref=e122]
+        - generic [ref=e124]: D
+      - button "G" [ref=e126] [cursor=pointer]:
+        - img [ref=e127]
+        - generic [ref=e129]: G
+      - button "半徑" [ref=e130] [cursor=pointer]:
+        - img [ref=e131]
+      - button "F" [ref=e134] [cursor=pointer]:
+        - img [ref=e135]
+        - generic [ref=e137]: F
+      - button "T" [ref=e139] [cursor=pointer]:
+        - img [ref=e140]
+        - generic [ref=e142]: T
+      - button "I" [ref=e145] [cursor=pointer]:
+        - img [ref=e146]
+        - generic [ref=e148]: I
+      - button "A" [ref=e149] [cursor=pointer]:
+        - img [ref=e150]
+        - generic [ref=e152]: A
+      - button "R" [ref=e154] [cursor=pointer]:
+        - img [ref=e155]
+        - generic [ref=e157]: R
+      - button "C" [ref=e158] [cursor=pointer]:
+        - img [ref=e159]
+        - generic [ref=e161]: C
+      - button "P" [ref=e162] [cursor=pointer]:
+        - img [ref=e163]
+        - generic [ref=e165]: P
+      - button "H" [ref=e166] [cursor=pointer]:
+        - img [ref=e167]
+        - generic [ref=e169]: H
+      - button "B" [ref=e170] [cursor=pointer]:
+        - img [ref=e171]
+        - generic [ref=e173]: B
+    - generic [ref=e90]:
+      - generic [ref=e92]:
+        - button "−" [ref=e93] [cursor=pointer]
+        - generic [ref=e94]: 100%
+        - button "+" [ref=e95] [cursor=pointer]
+      - generic:
+        - generic: 貼上、拖曳或開啟截圖開始標註
+        - generic: Ctrl+V 貼上 · 拖曳圖檔到此 · 或直接在空白畫布上標註
+        - button "開啟圖檔…" [ref=e96] [cursor=pointer]
+        - generic:
+          - generic: 平移：滑鼠中鍵拖曳 或 Space+拖曳
+          - generic: 縮放：滾輪
+          - generic: 正交鎖定：F8（Shift 暫時反轉）
+  - generic [ref=e97]:
+    - button "正交鎖定 開 F8" [ref=e98] [cursor=pointer]:
+      - generic [ref=e100]: 正交鎖定 開
+      - generic [ref=e101]: F8
+    - generic [ref=e102]: 點擊選取、拖曳移動；Delete 刪除、Ctrl+D 複製
+    - generic [ref=e103]:
+      - generic [ref=e104]: x 0 · y 0
+      - generic [ref=e105]: 0 個物件
+      - button "?" [ref=e106] [cursor=pointer]

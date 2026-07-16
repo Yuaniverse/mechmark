@@ -26,9 +26,11 @@ await loadOptional([
   './tools/fcf.js', './tools/datum.js',
   './tools/line.js', './tools/arrow.js', './tools/rect.js', './tools/ellipse.js', './tools/text.js',
   './tools/pen.js', './tools/highlighter.js', './tools/balloon.js', './tools/crop.js', './tools/bgremove.js',
+  './tools/ocrtext.js',
 ]);
 for (const m of MODULES) register(m);
 const bgApi = MODULES.find((m) => m.id === 'bgremove')?.api ?? null;
+const ocrApi = MODULES.find((m) => m.id === 'ocrtext')?.api ?? null;
 
 // Show the running version in the title bar, read straight from package.json
 // (served at the repo root by both the dev server and the app:// protocol) so
@@ -72,6 +74,7 @@ const ui = {
     updateStatusHint(id);
     const bp = document.getElementById('bg-panel');
     if (bp) bp.hidden = id !== 'bgremove';
+    if (id === 'ocrtext') ocrApi?.activate(); // kick off/reuse OCR for the current image
   },
   onSelectionChange: (objs) => { reflectStyleBar(objs[0]); },
   beginTextInput: (opts) => beginTextInput(opts),
@@ -81,6 +84,9 @@ const ui = {
 
 const app = new App(canvas, scene, ui);
 const fcfEditor = initFcfEditor();
+// `toast` is a hoisted function declaration (defined further below), safe to
+// reference here.
+ocrApi?.init({ app, scene, toast });
 
 // ===== Tool rail =====
 // Some rail buttons are "combos": one button fronts several related sub-tools,
@@ -115,7 +121,7 @@ const activeFace = (c) => c.faces.find((f) => f.key === comboState[c.id]) || c.f
 
 // Explicit rail order; '---' inserts a divider. Combo ids stand in for their group.
 const RAIL_LAYOUT = [
-  'select', 'crop', 'bgremove', '---',
+  'select', 'crop', 'bgremove', 'ocrtext', '---',
   'linear', 'angle', 'circle', 'gdt', 'annot', '---',
   'line', 'arrow', 'rect', 'ellipse', 'pen', 'highlighter', 'balloon',
 ];
@@ -522,6 +528,7 @@ const TOOL_HINTS = {
   select: '點擊選取、拖曳移動；Delete 刪除、Ctrl+D 複製',
   crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
   bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消',
+  ocrtext: '拖曳選取辨識出的文字（雙擊選整行）→ Ctrl+C 複製純文字；Esc 清除選取',
   linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置（Tab 切換水平/垂直）→ 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
   angle: '依序點兩條邊共 4 點 → 移動設定圓弧半徑 → 點擊鎖定 → 輸入角度',
   radius: '點圓周上 3 點定圓 → 輸入半徑',
@@ -753,6 +760,12 @@ document.addEventListener('keydown', (e) => {
     const ck = e.key.toLowerCase();
     if (ck === 'c') {
       e.preventDefault();
+      if (app.activeToolId === 'ocrtext' && ocrApi?.hasSelection()) {
+        navigator.clipboard.writeText(ocrApi.getSelectedText())
+          .then(() => toast('已複製文字'))
+          .catch(() => toast('複製失敗', true));
+        return;
+      }
       if (app.selection.size) copySelection();        // selected objects → internal clipboard
       else copyToClipboard(scene)                       // nothing selected → whole canvas image → OS clipboard
         .then(() => toast('已複製到剪貼簿'))

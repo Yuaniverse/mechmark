@@ -1,0 +1,11 @@
+
+> mechmark@0.1.4 app
+> electron .
+
+
+[mechmark] main window loaded app://bundle/index.html
+[mechmark] capture timing: sources 732ms, encode 17ms, arm 191ms (total 940ms, 2 display(s))
+[mechmark] capture timing: sources 578ms, encode 24ms, arm 186ms (total 788ms, 2 display(s))
+[mechmark] capture timing: sources 595ms, encode 23ms, arm 195ms (total 813ms, 2 display(s))
+[mechmark] capture timing: sources 970ms, encode 47ms, arm 212ms (total 1229ms, 2 display(s))
+[mechmark] capture timing: sources 851ms, encode 19ms, arm 186ms (total 1056ms, 2 display(s))

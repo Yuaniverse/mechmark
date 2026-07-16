@@ -1,0 +1,8 @@
+[CONSTRAINTS]
+完全離線 : 禁雲端 API 、禁 LLM API 、只准 Windows.Media.Ocr(N Tesseract 、禁打包模型 )
+語言 zh-Hant 優先、缺則 fattback en 並提示 ; vl 只支援水平文字 ( 旋轉 / 直排 out scope) ,
+CLAUDE.md 紀律 : E2E 清理只准 stop-process -ld ID > ( 禁 taskkitt / ) 、測試瀏覽器用獨立
+—user—data—dir
+; 擷取 / 注入類
+功能需真人實測驗收 ; 未經使用者同意不 commit ,
+無測試框架、無 tinter 、 web 層無 buitd step

@@ -1,0 +1,22 @@
+
+> mechmark@0.1.4 app
+> electron .
+
+
+[mechmark] main window loaded app://bundle/index.html
+[mechmark][diag] prewarm 1x1 probe took=2276ms
+[mechmark][diag] prewarm full-res 1920x1200 probe took=1372ms
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=2299ms
+[mechmark] capture timing: sources 2299ms, encode 28ms, arm 64ms (total 2391ms, 2 display(s))
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=2538ms
+[mechmark] capture timing: sources 2538ms, encode 23ms, arm 47ms (total 2608ms, 2 display(s))
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=2552ms
+[mechmark] capture timing: sources 2552ms, encode 28ms, arm 55ms (total 2635ms, 2 display(s))
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=3238ms
+[mechmark] capture timing: sources 3238ms, encode 46ms, arm 56ms (total 3340ms, 2 display(s))
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=675ms
+[mechmark] capture timing: sources 675ms, encode 31ms, arm 63ms (total 769ms, 2 display(s))
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=669ms
+[mechmark] capture timing: sources 669ms, encode 28ms, arm 58ms (total 755ms, 2 display(s))
+[mechmark][diag] getSources thumb=1920x1200 sources=2 took=583ms
+[mechmark] capture timing: sources 583ms, encode 27ms, arm 65ms (total 675ms, 2 display(s))

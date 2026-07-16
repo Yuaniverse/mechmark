@@ -36,4 +36,11 @@ contextBridge.exposeInMainWorld('mechmarkHost', {
   setStartOnBoot(enabled) {
     return ipcRenderer.invoke('mechmark:set-start-on-boot', enabled);
   },
+  // Local OCR (electron/ocr.js, via main.js's 'mechmark:ocr' handler).
+  // pngDataUrl: a "data:image/png;base64,..." string. Resolves with
+  // { ok:true, engineLanguage, zhHantAvailable, lines:[{text, words:[{text,x,y,w,h}]}] }
+  // on success or { ok:false, error } on failure — never rejects.
+  ocrRecognize(pngDataUrl) {
+    return ipcRenderer.invoke('mechmark:ocr', pngDataUrl);
+  },
 });

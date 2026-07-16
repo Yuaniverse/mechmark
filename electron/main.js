@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join, normalize, sep } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import * as ocr from './ocr.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Repo root is the parent of electron/. All app:// URLs resolve under here.
@@ -274,7 +275,13 @@ function registerHotkey(accel) {
   // hotkey, leaving the app with no capture shortcut until restart.
   try {
     globalShortcut.unregisterAll();
-    const ok = globalShortcut.register(accel, () => { triggerCapture(); });
+    // hotkeyAt: Date.now() taken at the exact moment the OS-level accelerator
+    // fires, threaded through to capture.js's startCapture() so its timing
+    // log can report end-to-end hotkey-press-to-overlay-shown latency (see
+    // that function's opts doc). Only the hotkey path stamps this — tray
+    // menu / renderer-IPC-triggered captures pass no opts.hotkeyAt, and
+    // startCapture skips the segment entirely in that case.
+    const ok = globalShortcut.register(accel, () => { triggerCapture({ hotkeyAt: Date.now() }); });
     if (!ok) console.warn(`[mechmark] capture hotkey ${accel} could not be registered (already in use).`);
     return ok;
   } catch (err) {
@@ -492,6 +499,22 @@ app.whenReady().then(() => {
     return isStartOnBootEnabled();
   });
 
+  // Local OCR (electron/ocr.js: a persistent WinRT Windows.Media.Ocr
+  // PowerShell helper). Accepts a PNG data: URL (renderer already has the
+  // image as one of these — see io.js), decodes it to a Buffer, and always
+  // resolves with the {ok:true,...}/{ok:false,error} contract shape rather
+  // than letting any exception escape to the renderer.
+  ipcMain.handle('mechmark:ocr', async (_e, pngDataUrl) => {
+    try {
+      const match = /^data:image\/png;base64,(.*)$/s.exec(String(pngDataUrl || ''));
+      if (!match) return { ok: false, error: 'mechmark:ocr expects a data:image/png;base64,... URL' };
+      const buf = Buffer.from(match[1], 'base64');
+      return await ocr.recognizePng(buf);
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || String(err) };
+    }
+  });
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
@@ -503,6 +526,12 @@ app.on('before-quit', () => { isQuitting = true; });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  // Stop the capture-pipeline keep-warm ticker (electron/capture.js), if it
+  // was ever started. keepWarmTimer is already unref'd so it wouldn't block
+  // exit by itself, but clear it explicitly for a clean shutdown.
+  if (captureModule && typeof captureModule.stopKeepWarm === 'function') {
+    try { captureModule.stopKeepWarm(); } catch { /* best-effort */ }
+  }
   // Kill the auto-scroll wheel-injection helper process (electron/wheel-inject.js),
   // if it happens to still be alive (endSession() already kills it at the end of
   // every capture session — this just covers the app quitting while it's idle in
@@ -510,6 +539,10 @@ app.on('will-quit', () => {
   if (captureModule && typeof captureModule.shutdownAutoScroll === 'function') {
     try { captureModule.shutdownAutoScroll(); } catch { /* best-effort */ }
   }
+  // Kill the local-OCR helper process (electron/ocr.js), if it happens to
+  // still be alive (its own 120s idle timer would eventually do this anyway,
+  // but the app quitting shouldn't leave it running for even that long).
+  try { ocr.shutdown(); } catch { /* best-effort */ }
 });
 
 // NOTE: we intentionally do NOT quit on window-all-closed. The app lives in the

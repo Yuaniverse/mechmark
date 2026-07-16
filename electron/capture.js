@@ -83,6 +83,13 @@ let debugFrameCount = 0;
 // Only one capture session may be live at a time.
 let session = null;
 
+// True for the full duration of startCapture() (from just past the
+// re-entrancy guard until the function returns, success or failure) — wider
+// than `session` itself, which is only set partway through (after
+// hideAndSettle()/captureDisplays() have already run). Used by the keep-warm
+// timer below to skip its probe tick while a REAL capture is in flight.
+let captureInProgress = false;
+
 // Per-capture overlay preview JPEGs, served over app://shots/<id> by the
 // protocol handler in main.js. Shipping the preview as a protocol response
 // instead of a base64 data URL keeps the 'overlay:arm' IPC payload tiny and
@@ -172,6 +179,22 @@ function makeShot(d, image, sourceId) {
 }
 
 /**
+ * Async wrapper around makeShot() so multiple displays' resize+JPEG-encode
+ * work can be scheduled via Promise.all() instead of a strictly serial for
+ * loop (see captureDisplays()). NOTE: nativeImage.toJPEG()/resize() are
+ * synchronous/CPU-bound native calls with no async variant in Electron's
+ * public API, so this does not yield genuine OS-thread parallelism the way
+ * e.g. worker_threads would — it removes an artificial JS-side sequencing
+ * dependency between displays (each makeShot() call no longer has to
+ * complete before the next one is even started), which is a net win only
+ * when the underlying native call itself has any internal concurrency to
+ * give (unconfirmed) or when other event-loop work can interleave.
+ */
+async function makeShotAsync(d, image, sourceId) {
+  return makeShot(d, image, sourceId);
+}
+
+/**
  * Enumerate displays and capture each at native (device-pixel) resolution.
  * Returns { displays, byDisplayId: Map<display.id(number), shot> }.
  */
@@ -201,7 +224,11 @@ async function captureDisplays() {
   const tSources = Date.now();
   console.log(`[mechmark][diag] getSources thumb=${maxW}x${maxH} sources=${sources.length} took=${tSources - t0}ms`);
 
-  const byDisplayId = new Map();
+  // Matching pass only (cheap, pure bookkeeping) — collects { d, image,
+  // sourceId } triples. The expensive per-display resize+encode work
+  // (makeShotAsync) is deferred to the parallel pass below so it isn't
+  // interleaved with the matching logic.
+  const matched = []; // { d, image, sourceId }
   const usedSources = new Set();
 
   // Primary match: source.display_id === String(display.id).
@@ -213,14 +240,15 @@ async function captureDisplays() {
     const image = src.thumbnail;
     if (!image) continue;
     usedSources.add(src);
-    byDisplayId.set(d.id, makeShot(d, image, src.id));
+    matched.push({ d, image, sourceId: src.id });
   }
 
   // Fallback: display_id is frequently empty/unreliable on Windows GPU/driver
   // and remote-desktop configs. For any display still unmatched, pair it with a
   // remaining source. Special-case the common single-display setup (exactly one
   // display + one screen source) so it always pairs regardless of display_id.
-  const unmatchedDisplays = displays.filter((d) => !byDisplayId.has(d.id));
+  const matchedIds = new Set(matched.map((m) => m.d.id));
+  const unmatchedDisplays = displays.filter((d) => !matchedIds.has(d.id));
   if (unmatchedDisplays.length > 0) {
     const remaining = sources.filter((s) => !usedSources.has(s) && s.thumbnail);
 
@@ -228,7 +256,7 @@ async function captureDisplays() {
       const d = unmatchedDisplays[0];
       const src = remaining[0];
       usedSources.add(src);
-      byDisplayId.set(d.id, makeShot(d, src.thumbnail, src.id));
+      matched.push({ d, image: src.thumbnail, sourceId: src.id });
     } else if (remaining.length > 0) {
       // Match each unmatched display to the remaining source whose thumbnail
       // aspect ratio is closest, then (tie-break) closest in pixel area. This
@@ -246,14 +274,21 @@ async function captureDisplays() {
         }
         if (best) {
           usedSources.add(best);
-          byDisplayId.set(d.id, makeShot(d, best.thumbnail, best.id));
+          matched.push({ d, image: best.thumbnail, sourceId: best.id });
         }
       }
     }
   }
 
-  // encode = per-display resize + JPEG encode inside makeShot (the dominant
-  // per-capture CPU cost after getSources itself).
+  // Per-display resize + JPEG encode (inside makeShot) is the dominant
+  // per-capture CPU cost after getSources itself — run all displays through
+  // Promise.all instead of a strictly serial for loop. See makeShotAsync()'s
+  // doc comment for the caveat on what this actually buys on a single-thread
+  // synchronous native call.
+  const byDisplayId = new Map();
+  const shots = await Promise.all(matched.map((m) => makeShotAsync(m.d, m.image, m.sourceId)));
+  for (let i = 0; i < matched.length; i++) byDisplayId.set(matched[i].d.id, shots[i]);
+
   const timing = { sources: tSources - t0, encode: Date.now() - tSources };
   return { displays, byDisplayId, timing };
 }
@@ -1091,7 +1126,82 @@ export function prewarmCapture() {
         .getSources({ types: ['screen'], thumbnailSize: { width: maxW, height: maxH } })
         .then(() => console.log(`[mechmark][diag] prewarm full-res ${maxW}x${maxH} probe took=${Date.now() - t2}ms`));
     })
-    .catch(() => { /* best-effort */ });
+    .catch(() => { /* best-effort */ })
+    .finally(() => {
+      // Start the keep-warm ticker only after the initial prewarm probes have
+      // resolved (whether they succeeded or not) — no point overlapping a
+      // keep-warm tick with the prewarm sequence itself.
+      startKeepWarm();
+    });
+}
+
+// ---- Capture-pipeline keep-warm ----
+// desktopCapturer.getSources() is cheap (~675ms) while Chromium's screen-
+// capture pipeline is "hot" but pays a multi-second cold-start cost
+// (2300-3300ms observed) after it's been idle a while. prewarmCapture()
+// only warms it once, right after the main window loads; a keep-warm ticker
+// re-probes periodically for the lifetime of the app so a hotkey press
+// hours into a session is still hitting a warm pipeline.
+const KEEP_WARM_INTERVAL_MS = 20000;
+let keepWarmTimer = null;
+let keepWarmProbeInFlight = false;
+let keepWarmTickCount = 0;
+let keepWarmErrorLogged = false;
+
+function keepWarmTick() {
+  // Skip if a probe from the previous tick hasn't resolved yet, or a REAL
+  // capture (startCapture) is currently in flight, or an overlay session is
+  // still alive (module-level `session` — e.g. the user is mid drag-select,
+  // or a long-screenshot auto-scroll + stitching run is in progress after
+  // startCapture() has already returned and reset captureInProgress). Never
+  // contend with an actual user-facing capture, in flight OR still open, for
+  // the same desktopCapturer pipeline — a stray getSources() during scroll-
+  // capture stitching can visibly drop frames/stutter.
+  if (keepWarmProbeInFlight || captureInProgress || session) return;
+  keepWarmProbeInFlight = true;
+  const t0 = Date.now();
+  desktopCapturer
+    .getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+    .then(() => {
+      keepWarmTickCount++;
+      // Log every 10th tick only — a 20s interval means this is still once
+      // every ~3-4 minutes, enough to spot a pipeline that's gone cold again
+      // without flooding the log.
+      if (keepWarmTickCount % 10 === 0) {
+        console.log(`[mechmark][diag] keep-warm probe #${keepWarmTickCount} took=${Date.now() - t0}ms`);
+      }
+    })
+    .catch((err) => {
+      if (!keepWarmErrorLogged) {
+        keepWarmErrorLogged = true;
+        console.warn('[mechmark][diag] keep-warm probe failed (will keep retrying silently):', err && err.message);
+      }
+    })
+    .finally(() => { keepWarmProbeInFlight = false; });
+}
+
+/** Start the keep-warm ticker. Idempotent — safe to call multiple times. */
+export function startKeepWarm() {
+  if (keepWarmTimer) return;
+  console.log(`[mechmark][diag] keep-warm ticker started (every ${KEEP_WARM_INTERVAL_MS}ms)`);
+  keepWarmTimer = setInterval(keepWarmTick, KEEP_WARM_INTERVAL_MS);
+  // Node's Timeout#unref() lets the interval NOT hold the process open by
+  // itself — Electron's main process already has other things (windows,
+  // tray) keeping it alive, so this just avoids the timer being one more
+  // reason a clean shutdown could stall. No-op if unref isn't available.
+  if (typeof keepWarmTimer.unref === 'function') keepWarmTimer.unref();
+}
+
+/**
+ * Stop the keep-warm ticker. Called from main.js's app 'will-quit' handler
+ * so the interval doesn't (in principle) outlive the app; safe/no-op if
+ * never started.
+ */
+export function stopKeepWarm() {
+  if (keepWarmTimer) {
+    clearInterval(keepWarmTimer);
+    keepWarmTimer = null;
+  }
 }
 
 // Hide a window and wait until it has actually left the screen. hide() only
@@ -1103,7 +1213,12 @@ export function prewarmCapture() {
 // for the compositor — and cap the whole wait so a dropped event can never
 // stall a capture.
 function hideAndSettle(win, { settleMs = 180, capMs = 500 } = {}) {
-  if (!win || win.isDestroyed() || !win.isVisible()) return Promise.resolve();
+  // Nothing to settle if there's no window, it's gone, or it's not actually
+  // on screen — covers both "hidden to tray" (isVisible() false) and
+  // minimized (some Windows configs still report isVisible() true while
+  // minimized, so check both explicitly rather than relying on isVisible()
+  // alone).
+  if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
     let settleTimer = null;
@@ -1124,68 +1239,80 @@ function hideAndSettle(win, { settleMs = 180, capMs = 500 } = {}) {
 /**
  * Entry point invoked by electron/main.js.
  * @param {import('electron').BrowserWindow|null} mainWindow
- * @param {{ mode?: 'normal'|'scroll' }} [opts] - mode:'scroll' arms overlays
- *   for the scroll-capture (long screenshot) flow instead of a single frame.
+ * @param {{ mode?: 'normal'|'scroll', hotkeyAt?: number }} [opts] -
+ *   mode:'scroll' arms overlays for the scroll-capture (long screenshot) flow
+ *   instead of a single frame. hotkeyAt: Date.now() timestamp taken by
+ *   main.js's global-shortcut handler at the moment the hotkey fired — used
+ *   ONLY for the end-to-end 'hotkey→shown' diagnostic below; omitted (and the
+ *   log segment skipped) when startCapture was triggered some other way
+ *   (tray menu, renderer IPC), since those have no comparable "press" moment.
  */
 export async function startCapture(mainWindow, opts = {}) {
   // Re-entrancy guard: if a capture is already in progress, ignore.
   if (session) return;
-  installIpc();
-  debugFrameCount = 0; // [scroll-debug] fresh 60-frame budget per capture session
+  captureInProgress = true;
+  try {
+    installIpc();
+    debugFrameCount = 0; // [scroll-debug] fresh 60-frame budget per capture session
 
-  // Hide the main window BEFORE grabbing the screenshot. captureDisplays()
-  // snapshots the desktop to build the overlay's frozen background; if MechMark
-  // is still on screen it gets baked into that surface and the user ends up
-  // framing (and screenshotting) their own window. See hideAndSettle() for why
-  // this waits rather than just calling hide().
-  await hideAndSettle(mainWindow);
+    // Hide the main window BEFORE grabbing the screenshot. captureDisplays()
+    // snapshots the desktop to build the overlay's frozen background; if MechMark
+    // is still on screen it gets baked into that surface and the user ends up
+    // framing (and screenshotting) their own window. See hideAndSettle() for why
+    // this waits rather than just calling hide().
+    await hideAndSettle(mainWindow);
 
-  const t0 = Date.now(); // after the hide/settle wait, so the timing log reflects capture only
-  const { displays, byDisplayId, timing } = await captureDisplays();
-  if (byDisplayId.size === 0) {
-    console.warn('[mechmark] capture: no display screenshots available.');
-    // Surface a user-visible error instead of failing silently (e.g. when
-    // every source.display_id was empty AND the aspect fallback found nothing).
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send(
-        'mechmark:capture-error',
-        'Screen capture failed: no display could be matched to a capture source. ' +
-          'This can happen on some GPU/driver or remote-desktop configurations.',
-      );
+    const t0 = Date.now(); // after the hide/settle wait, so the timing log reflects capture only
+    const { displays, byDisplayId, timing } = await captureDisplays();
+    if (byDisplayId.size === 0) {
+      console.warn('[mechmark] capture: no display screenshots available.');
+      // Surface a user-visible error instead of failing silently (e.g. when
+      // every source.display_id was empty AND the aspect fallback found nothing).
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send(
+          'mechmark:capture-error',
+          'Screen capture failed: no display could be matched to a capture source. ' +
+            'This can happen on some GPU/driver or remote-desktop configurations.',
+        );
+      }
+      return;
     }
-    return;
+
+    // Only the displays we actually have a shot for get an overlay. (The main
+    // window was already hidden above, before the capture snapshot was taken.)
+    const targets = displays.filter((d) => byDisplayId.has(d.id));
+
+    ensurePool(targets.length);
+    session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal' };
+
+    for (let i = 0; i < targets.length; i++) {
+      const d = targets[i];
+      const shot = byDisplayId.get(d.id);
+      const rec = pool[i];
+      if (!rec || !rec.win || rec.win.isDestroyed()) continue;
+      session.active.push(rec);
+      armAndShow(rec, shot);
+    }
+
+    // Edge case: no overlay could be armed.
+    if (session.active.length === 0) {
+      endSession();
+      if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+      return;
+    }
+
+    // Hotkey-to-overlay latency breakdown (arm = hide main + pool + arm/show).
+    const total = Date.now() - t0;
+    const hotkeyAt = opts && Number.isFinite(opts.hotkeyAt) ? opts.hotkeyAt : null;
+    const hotkeySegment = hotkeyAt != null ? `, hotkey→shown ${Date.now() - hotkeyAt}ms` : '';
+    console.log(
+      `[mechmark] capture timing: sources ${timing.sources}ms, encode ${timing.encode}ms, ` +
+        `arm ${total - timing.sources - timing.encode}ms (total ${total}ms, ${session.active.length} display(s)${hotkeySegment})`,
+    );
+  } finally {
+    captureInProgress = false;
   }
-
-  // Only the displays we actually have a shot for get an overlay. (The main
-  // window was already hidden above, before the capture snapshot was taken.)
-  const targets = displays.filter((d) => byDisplayId.has(d.id));
-
-  ensurePool(targets.length);
-  session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal' };
-
-  for (let i = 0; i < targets.length; i++) {
-    const d = targets[i];
-    const shot = byDisplayId.get(d.id);
-    const rec = pool[i];
-    if (!rec || !rec.win || rec.win.isDestroyed()) continue;
-    session.active.push(rec);
-    armAndShow(rec, shot);
-  }
-
-  // Edge case: no overlay could be armed.
-  if (session.active.length === 0) {
-    endSession();
-    if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
-    return;
-  }
-
-  // Hotkey-to-overlay latency breakdown (arm = hide main + pool + arm/show).
-  const total = Date.now() - t0;
-  console.log(
-    `[mechmark] capture timing: sources ${timing.sources}ms, encode ${timing.encode}ms, ` +
-      `arm ${total - timing.sources - timing.encode}ms (total ${total}ms, ${session.active.length} display(s))`,
-  );
 }
