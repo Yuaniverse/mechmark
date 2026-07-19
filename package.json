@@ -1,6 +1,6 @@
 {
   "name": "mechmark",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "MechMark — engineering screenshot annotation tool for mechanical engineers",
   "private": true,
   "type": "module",
