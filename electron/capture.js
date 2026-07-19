@@ -523,6 +523,14 @@ function commitSelection(rec, rect) {
   const sx = shot.sx || shot.scaleFactor || 1;
   const sy = shot.sy || shot.scaleFactor || 1;
   const deviceRect = dipRectToDevice(rect, sx, sy, imgSize.width, imgSize.height);
+  // [diag] Final committed rect, both spaces — pairs with the per-candidate
+  // '[diag] hover win' lines above to identify which window a click-to-frame
+  // selection actually came from when a user reports a mis-sized capture.
+  console.log(
+    `[mechmark][diag] commit dip=${(+rect.x).toFixed(2)},${(+rect.y).toFixed(2)},${(+rect.w).toFixed(2)},${(+rect.h).toFixed(2)}`
+    + ` device=${deviceRect.x},${deviceRect.y},${deviceRect.width},${deviceRect.height}`
+    + ` img=${imgSize.width}x${imgSize.height}`,
+  );
 
   if (deviceRect.width <= 0 || deviceRect.height <= 0) { endSession(); return; }
 
@@ -535,6 +543,205 @@ function commitSelection(rec, rect) {
     main.webContents.send('mechmark:capture', dataUrl);
   }
   endSession();
+}
+
+// ---- Hover window auto-pick ----
+// After a capture's screenshot is taken, best-effort enumerate top-level
+// windows and push each active overlay its own candidate rect list over
+// 'overlay:windows' so the overlay can highlight whichever window the mouse
+// is over and let a plain click frame it in one gesture. Entirely optional:
+// wheelInject.enumTopWindows() may not exist yet (e.g. an in-progress
+// wheel-inject.js build), may throw, or may resolve to nothing — every one
+// of those just means no window ever gets highlighted; no other capture
+// behaviour is affected. See the module doc at the top of this file for how
+// this fits into startCapture()'s flow.
+
+/**
+ * Low 32 bits of a BrowserWindow's native handle, i.e. its real Win32 HWND
+ * (HWNDs are always 32-bit values on Windows even under x64 — same
+ * convention already used elsewhere in this file, e.g. the
+ * 'overlay:auto-scroll-tick' handler's own getNativeWindowHandle() call).
+ * Returns null if the window is gone or the handle can't be read.
+ */
+function getHwnd(win) {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    return win.getNativeWindowHandle().readUInt32LE(0);
+  } catch {
+    return null;
+  }
+}
+
+// DIP shaved off EACH side of a hover-picked window rect before it is pushed
+// to the overlay (see the inset block in pushHoverWindows for the rationale).
+// 2 DIP ≈ 2–3 physical px across common scale factors.
+const HOVER_INSET_DIP = 2;
+
+/**
+ * Clamp a local-DIP rect { x, y, w, h } into [0, 0, W, H]. Returns null if it
+ * doesn't intersect that box at all (fully off this display).
+ */
+function clampLocalRect(rect, W, H) {
+  const x0 = Math.max(0, rect.x);
+  const y0 = Math.max(0, rect.y);
+  const x1 = Math.min(W, rect.x + rect.w);
+  const y1 = Math.min(H, rect.y + rect.h);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** True if `outer` fully contains `inner` (both local-DIP rects). */
+function rectFullyContains(outer, inner) {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.w <= outer.x + outer.w &&
+    inner.y + inner.h <= outer.y + outer.h
+  );
+}
+
+/**
+ * Drop any rect that is fully contained by an earlier (higher z-order, i.e.
+ * more front-most) rect already kept — simple ShareX-style occlusion
+ * culling. `rects` must already be in z-order (front-most first), which
+ * enumTopWindows()'s contract plus the per-overlay filter below preserve.
+ */
+function cullFullyOccluded(rects) {
+  const kept = [];
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    let occluded = false;
+    for (let j = 0; j < kept.length; j++) {
+      if (rectFullyContains(kept[j], r)) { occluded = true; break; }
+    }
+    if (!occluded) kept.push(r);
+  }
+  return kept;
+}
+
+/**
+ * Enumerate top-level windows (excluding this app's own pooled overlays and
+ * the main window) and push each active overlay its own local-DIP, clamped,
+ * occlusion-culled candidate rect list over 'overlay:windows'. Called
+ * fire-and-forget from startCapture() right after every overlay is armed and
+ * shown — never awaited by the caller, and never throws itself: every
+ * failure mode (enumTopWindows missing/throwing, a dead overlay, a stale/
+ * replaced session by the time enumeration finishes) is swallowed with, at
+ * most, one console.warn.
+ */
+async function pushHoverWindows(sess) {
+  if (!sess || typeof wheelInject.enumTopWindows !== 'function') return;
+  try {
+    const ignoreHwnds = [];
+    for (const rec of pool) {
+      const h = getHwnd(rec.win);
+      if (h) ignoreHwnds.push(h);
+    }
+    const mainHwnd = getHwnd(sess.mainWindow);
+    if (mainHwnd) ignoreHwnds.push(mainHwnd);
+
+    let wins;
+    try {
+      wins = await wheelInject.enumTopWindows(ignoreHwnds);
+    } catch (err) {
+      console.warn('[mechmark] enumTopWindows failed (hover-highlight disabled this capture):', err && err.message);
+      return;
+    }
+    if (session !== sess) return; // session ended/replaced while we were enumerating
+    if (!Array.isArray(wins) || wins.length === 0) return;
+
+    for (const rec of sess.active) {
+      if (!rec || !rec.win || rec.win.isDestroyed() || !rec.shot) continue;
+      const bounds = rec.shot.bounds; // this display's DIP bounds, global space
+
+      // Physical origin + scale of THIS display, so each window rect can be
+      // converted physical→local-DIP with FRACTIONAL precision. Going through
+      // screen.screenToDipRect() here loses the fraction (it returns integer
+      // DIPs): e.g. a window at physical x=416 on a 1.25× display is DIP
+      // 332.8, which round-trips as 332 → device 415 — the committed crop
+      // then starts 1 physical px OUTSIDE the window (the "thin black edge"
+      // bug). Keeping the fraction end-to-end (clamp/cull/overlay/commit all
+      // tolerate floats) makes dipRectToDevice() recover the exact physical
+      // px. Per-display scaleFactor is safe here BECAUSE this is a
+      // single-display-local conversion (each rect is clamped to this display
+      // right below); cross-display/global conversions must still use the
+      // screen.*() APIs.
+      let physOrigin = null;
+      let sf = 1;
+      try {
+        physOrigin = screen.dipToScreenPoint({ x: bounds.x, y: bounds.y });
+        const disp = screen.getAllDisplays().find((d) => d.id === rec.shot.displayId);
+        sf = (disp && disp.scaleFactor) || 1;
+      } catch {
+        physOrigin = null;
+      }
+
+      const local = [];
+      for (const w of wins) {
+        if (!w || !w.rect) continue;
+        let rel;
+        if (physOrigin) {
+          rel = {
+            x: (w.rect.x - physOrigin.x) / sf,
+            y: (w.rect.y - physOrigin.y) / sf,
+            w: w.rect.w / sf,
+            h: w.rect.h / sf,
+          };
+        } else {
+          // Fallback: integer-DIP conversion via the OS API (≤1px edge error).
+          let dip;
+          try {
+            dip = screen.screenToDipRect(null, {
+              x: Math.round(w.rect.x),
+              y: Math.round(w.rect.y),
+              width: Math.round(w.rect.w),
+              height: Math.round(w.rect.h),
+            });
+          } catch {
+            continue;
+          }
+          rel = {
+            x: dip.x - bounds.x,
+            y: dip.y - bounds.y,
+            w: dip.width,
+            h: dip.height,
+          };
+        }
+        // Shave a hair off every side of a hover-picked window rect. Even a
+        // mathematically exact crop still includes the window's own outermost
+        // border pixels (DWM/app-drawn 1px dark edge), which users read as a
+        // "black edge" artifact — per user decision (2026-07-19), losing a
+        // couple of edge pixels beats keeping the border. Applies to the
+        // highlight AND the committed crop (they must agree); drag-selection
+        // rects are untouched.
+        rel.x += HOVER_INSET_DIP;
+        rel.y += HOVER_INSET_DIP;
+        rel.w -= HOVER_INSET_DIP * 2;
+        rel.h -= HOVER_INSET_DIP * 2;
+        if (rel.w <= 0 || rel.h <= 0) continue;
+        const clamped = clampLocalRect(rel, bounds.width, bounds.height);
+        // [diag] One line per candidate per display: correlates the picked
+        // highlight/commit rect back to a concrete hwnd when a user reports a
+        // mis-sized selection (e.g. an oversized invisible layer got picked).
+        const fmt = (r) => `${r.x.toFixed(2)},${r.y.toFixed(2)},${r.w.toFixed(2)},${r.h.toFixed(2)}`;
+        console.log(
+          `[mechmark][diag] hover win hwnd=${w.hwnd}`
+          + ` phys=${w.rect.x},${w.rect.y},${w.rect.w},${w.rect.h}`
+          + ` local=${clamped ? fmt(clamped) : 'offscreen'}`,
+        );
+        if (clamped) local.push(clamped);
+      }
+      const rects = cullFullyOccluded(local);
+      console.log(`[mechmark][diag] hover push display=${rec.shot.displayId} candidates=${local.length} afterOcclusionCull=${rects.length}`);
+      try {
+        rec.win.webContents.send('overlay:windows', rects);
+      } catch (err) {
+        console.warn('[mechmark] overlay:windows send failed:', err && err.message);
+      }
+    }
+  } catch (err) {
+    console.warn('[mechmark] pushHoverWindows failed:', err && err.message);
+  }
 }
 
 // ---- IPC handlers (installed once, guarded by `session`) ----
@@ -1303,6 +1510,14 @@ export async function startCapture(mainWindow, opts = {}) {
       if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
       return;
     }
+
+    // Hover window auto-pick: best-effort, fire-and-forget — must never block
+    // the overlay from showing, so it is NOT awaited here. Runs after every
+    // overlay is already armed/shown, keeping the screenshot<->enumeration
+    // gap as short as possible. See pushHoverWindows()'s own doc comment for
+    // the full degrade path (missing/throwing enumTopWindows, stale session,
+    // dead overlay, etc. all silently no-op).
+    pushHoverWindows(session);
 
     // Hotkey-to-overlay latency breakdown (arm = hide main + pool + arm/show).
     const total = Date.now() - t0;

@@ -1,5 +1,7 @@
 // ===== Import / export (PRD §10 FR-IO) =====
 import { typeFor } from './registry.js';
+import { encodeSceneChunk, decodeSceneChunk } from './png-meta.js';
+import { ensureIdCounterAbove } from './scene.js';
 
 // Render the annotated document to an offscreen canvas (no grid, no handles).
 // Output covers the base image AND any annotations — the canvas extends beyond
@@ -192,6 +194,44 @@ export async function copyToClipboard(scene) {
   throw new Error('Clipboard image API unavailable');
 }
 
+// Strip transient underscore-prefixed fields (e.g. _labelPos, _frameBox) from
+// a deep-copied object tree — those are per-render scratch state, not part of
+// the saved document.
+function stripTransient(value) {
+  if (Array.isArray(value)) return value.map(stripTransient);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const k in value) {
+      if (k.startsWith('_')) continue;
+      out[k] = stripTransient(value[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
+// Serialize the whole document (objects + base image) to a JSON string, for
+// embedding into an exported PNG so it can be reopened as an editable scene.
+function serializeScene(scene) {
+  let image = null;
+  if (scene.baseImage) {
+    const w = scene.baseImage.naturalWidth || scene.baseImage.width;
+    const h = scene.baseImage.naturalHeight || scene.baseImage.height;
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    cv.getContext('2d').drawImage(scene.baseImage, 0, 0);
+    image = cv.toDataURL('image/png');
+  }
+  return JSON.stringify({
+    app: 'mechmark',
+    version: 1,
+    objects: stripTransient(scene.objects),
+    image,
+    imageSize: scene.imageSize,
+    imageHasAlpha: scene.imageHasAlpha,
+  });
+}
+
 // Resolves only once the blob has actually been produced and the download
 // triggered — a null blob (oversized canvas / out of memory) rejects so callers
 // don't show a "saved" toast for a file that was never written.
@@ -199,8 +239,19 @@ export async function savePNG(scene, filename = 'mechmark.png') {
   const cv = renderToCanvas(scene);
   const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
   if (!blob) throw new Error('PNG 產生失敗（圖片可能過大）');
+  // Embed the scene JSON as a PNG metadata chunk so dropping this file back
+  // into MechMark restores an editable document (re-editable PNG). Embedding
+  // failure must never block the save itself — fall back to the plain PNG.
+  let outBlob = blob;
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const embedded = encodeSceneChunk(bytes, serializeScene(scene));
+    outBlob = new Blob([embedded], { type: 'image/png' });
+  } catch {
+    outBlob = blob;
+  }
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = URL.createObjectURL(outBlob);
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -248,8 +299,55 @@ async function decodeHeic(blob) {
   return cv;
 }
 
-// Load an image File/Blob into the scene as the base capture.
+function looksLikePng(blob) {
+  if (/^image\/png$/i.test(blob.type || '')) return true;
+  return /\.png$/i.test(blob.name || '');
+}
+
+// Try to recover a full editable scene (objects + base image) from a PNG
+// previously saved by savePNG's re-editable-PNG metadata chunk. Returns
+// { handled: false } (never throws) when the blob isn't a mechmark PNG, its
+// metadata is missing/invalid, or the embedded image payload fails to decode
+// — in every one of those cases the caller falls back to the normal
+// plain-image load path untouched.
+async function tryRestoreScene(scene, blob) {
+  if (!looksLikePng(blob)) return { handled: false };
+  let bytes;
+  try { bytes = new Uint8Array(await blob.arrayBuffer()); } catch { return { handled: false }; }
+  const json = decodeSceneChunk(bytes);
+  if (!json) return { handled: false };
+  let parsed;
+  try { parsed = JSON.parse(json); } catch { return { handled: false }; }
+  if (!parsed || parsed.app !== 'mechmark' || !(parsed.version <= 1) || !Array.isArray(parsed.objects)) {
+    return { handled: false };
+  }
+  const applyObjects = () => {
+    ensureIdCounterAbove(parsed.objects);
+    scene.setObjects(parsed.objects);
+  };
+  if (!parsed.image) {
+    scene.setImage(null, 0, 0, false);
+    applyObjects();
+    return { handled: true, result: null };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      scene.setImage(img, parsed.imageSize?.w ?? img.naturalWidth, parsed.imageSize?.h ?? img.naturalHeight, !!parsed.imageHasAlpha);
+      applyObjects();
+      resolve({ handled: true, result: img });
+    };
+    img.onerror = () => resolve({ handled: false }); // corrupt embedded payload — fall back
+    img.src = parsed.image;
+  });
+}
+
+// Load an image File/Blob into the scene as the base capture. Transparently
+// restores a full editable scene first if `blob` is a PNG carrying MechMark's
+// embedded scene metadata (see tryRestoreScene / png-meta.js).
 export async function loadImageInto(scene, blob) {
+  const restore = await tryRestoreScene(scene, blob);
+  if (restore.handled) return restore.result;
   if (await isHeic(blob)) {
     const cv = await decodeHeic(blob);
     scene.setImage(cv, cv.width, cv.height);

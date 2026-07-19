@@ -170,6 +170,7 @@ let permanentlyFailed = false; // set after a SECOND unexpected exit in a row
 // wheel event, matching Microsoft's current guidance for synthetic input.
 const CSHARP_SOURCE = `
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -369,6 +370,246 @@ public class MMWheelHelper {
       int err = Marshal.GetLastWin32Error();
       throw new Exception("PostMessage(WM_MOUSEWHEEL) failed for hwnd=" + hwnd + ", Win32 error=" + err);
     }
+  }
+
+}
+`;
+
+// ---- Hover-window auto-pick support (screenshot overlay) ----
+// A SECOND, entirely self-contained class (its own POINT/RECT/GetWindowRect —
+// deliberately NOT sharing MMWheelHelper's) that is Add-Type'd lazily, over
+// stdin, the FIRST time enumTopWindows() is actually called — see
+// ensureHoverHelperLoaded() below — rather than baked into CSHARP_SOURCE and
+// paid for on every helper boot via -EncodedCommand.
+//
+// WHY IT'S SEPARATE (not just appended to MMWheelHelper, as it originally
+// was): -EncodedCommand base64/UTF-16LE-encodes the ENTIRE bootstrap script
+// as a single Windows process command-line argument, which has a hard
+// CreateProcess limit around 32767 characters. Appending this class's P/Invoke
+// surface (EnumWindows/DWM/GetWindowLongPtr/etc.) to CSHARP_SOURCE pushed the
+// encoded bootstrap from ~27.7k to ~47.7k chars — past the limit — and
+// spawn() started failing with ENAMETOOLONG on EVERY helper boot, silently
+// breaking not just hover auto-pick but the wheel-injection auto-scroll
+// feature too (same shared helper process). Loading this class lazily via a
+// normal stdin command (no OS argv-length limit — Add-Type's own C# source is
+// only ever a value going through a Node pipe write, not a process argument)
+// keeps the -EncodedCommand bootstrap payload at its original, safe size
+// regardless of how much hover-only P/Invoke surface this class grows to.
+const HOVER_CSHARP_SOURCE = `
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class MMHoverHelper {
+  public delegate bool EnumWindowsProcDelegate(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProcDelegate lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+  // Two overloads of the same native entry point, distinguished by the "out"
+  // parameter's marshalled type — DWMWA_EXTENDED_FRAME_BOUNDS (9) writes a
+  // RECT, DWMWA_CLOAKED (14) writes a plain 4-byte int; C# allows overloading
+  // DllImport'd externs like any other method as long as the declared
+  // signatures differ.
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+  // GetWindowLongPtr is a macro (not a real export) on Win32 headers; the
+  // well-known pinvoke.net pattern below picks the correct real export
+  // (GetWindowLongPtr on 64-bit processes, GetWindowLong on 32-bit) at
+  // runtime via IntPtr.Size, since this helper may in principle run as
+  // either depending on the host PowerShell's bitness.
+  [DllImport("user32.dll", EntryPoint = "GetWindowLong")] private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+  private static long GetWindowLongPtr(IntPtr hWnd, int nIndex) {
+    if (IntPtr.Size == 8) { return GetWindowLongPtr64(hWnd, nIndex).ToInt64(); }
+    return GetWindowLong32(hWnd, nIndex);
+  }
+
+  // GetDpiForWindow/GetSystemMetricsForDpi (both Windows 10 1607+) support
+  // the GetWindowRect-fallback border correction below -- see its own
+  // comment for why this exists. GetSystemMetrics (no DPI param, available
+  // on every Windows version) is the last-resort fallback if the
+  // per-DPI APIs are themselves unavailable (pre-1607) or throw.
+  [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+  [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+
+  private static int SafeDpiForWindow(IntPtr hWnd) {
+    try {
+      uint dpi = GetDpiForWindow(hWnd);
+      if (dpi > 0) { return (int)dpi; }
+    } catch { }
+    return 96; // 100% scale -- reasonable default if the per-window DPI query itself fails
+  }
+
+  private static int SafeSystemMetric(int nIndex, int dpi) {
+    try { return GetSystemMetricsForDpi(nIndex, (uint)dpi); } catch { }
+    try { return GetSystemMetrics(nIndex); } catch { }
+    return 0;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+  public const int GWL_EXSTYLE = -20;
+  public const long WS_EX_TOOLWINDOW = 0x00000080;
+  public const long WS_EX_NOACTIVATE = 0x08000000;
+  public const long WS_EX_TRANSPARENT = 0x00000020;
+  public const long WS_EX_LAYERED = 0x00080000;
+  public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+  public const int DWMWA_CLOAKED = 14;
+  public const int SM_CXSIZEFRAME = 32;
+  public const int SM_CYSIZEFRAME = 33;
+  public const int SM_CXPADDEDBORDER = 92;
+
+  // One-shot top-level window enumeration for the screenshot overlay's
+  // "hover to highlight the window under the cursor" feature. EnumWindows
+  // visits top-level windows in top-to-bottom z-order (per MSDN, though this
+  // is technically an implementation detail Microsoft does not formally
+  // guarantee — it is the best available signal short of manually walking
+  // GetWindow(hwnd, GW_HWNDNEXT), and is the same assumption already relied
+  // on elsewhere for z-order-sensitive hit testing in this codebase), so the
+  // output line preserves visitation order verbatim -- the JS caller treats
+  // array order as z-order top-to-bottom. "ignoreHwndsCsv" is a comma-
+  // separated list of decimal HWNDs to skip outright (typically MechMark's
+  // own overlay window(s)), passed as a single PowerShell string argument
+  // since the stdin command protocol is one line of text.
+  //
+  // Filters applied (see this module's JS-side enumTopWindows() doc comment
+  // for the caller-facing contract these implement):
+  //   - ignoreHwndsCsv membership
+  //   - !IsWindowVisible
+  //   - IsIconic (minimized)
+  //   - DWM-cloaked (DWMWA_CLOAKED != 0) -- catches UWP/suspended-app ghost
+  //     windows that are technically "visible" but never actually painted
+  //   - WS_EX_TOOLWINDOW + WS_EX_NOACTIVATE together -- utility/overlay
+  //     windows not meant to be a normal user-facing target
+  //   - WS_EX_LAYERED + WS_EX_TRANSPARENT together -- click-through overlay
+  //     layers the user cannot interact with (common on Electron/Chromium
+  //     apps, where they can be larger than the real window they shadow)
+  //   - class-name blacklist (CEF-OSC-WIDGET / IME / MSCTFIME UI) -- known
+  //     always-present system/overlay helper windows with no useful bounds
+  //   - degenerate rect (width or height <= 0)
+  //
+  // Output is a SINGLE line (the stdin/stdout command protocol is strictly
+  // one line per response -- see this module's COMMAND PROTOCOL doc banner)
+  // of semicolon-separated records, each comma-separated:
+  //   "<hwnd>,<x>,<y>,<w>,<h>,<cx>,<cy>,<cw>,<ch>"   -- client rect resolved
+  //   "<hwnd>,<x>,<y>,<w>,<h>,-"                      -- client rect unavailable
+  // All coordinates are PHYSICAL pixels in global virtual-desktop space (this
+  // process is DPI-aware -- MMWheelHelper.EnableDpiAwareness() runs once at
+  // bootstrap and applies process-wide, not per-class). An empty result (no
+  // qualifying windows) is the empty string, not a lone ";" or similar.
+  public static string EnumTopWindows(string ignoreHwndsCsv) {
+    // HWNDs whose high bit is set (> 0x7FFFFFFF) sign-extend through
+    // long.TryParse/ToInt64() (e.g. 0xFFFF0000 -> -65536), but capture.js's
+    // ignore list comes from Buffer.readUInt32LE() -- an unsigned 32-bit
+    // value (e.g. 4294901760). Normalizing both sides to unsigned 32-bit via
+    // "& 0xFFFFFFFFL" here makes the ignore-list comparison (and the hwnd
+    // value emitted to the output string) match regardless of which numeric
+    // form the caller/OS happened to produce.
+    HashSet<long> ignore = new HashSet<long>();
+    if (!string.IsNullOrEmpty(ignoreHwndsCsv)) {
+      foreach (string part in ignoreHwndsCsv.Split(',')) {
+        long v;
+        if (long.TryParse(part.Trim(), out v)) { ignore.Add(v & 0xFFFFFFFFL); }
+      }
+    }
+
+    StringBuilder sb = new StringBuilder();
+    EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+      long h = hWnd.ToInt64() & 0xFFFFFFFFL;
+      if (ignore.Contains(h)) { return true; }
+      if (!IsWindowVisible(hWnd)) { return true; }
+      if (IsIconic(hWnd)) { return true; }
+
+      int cloaked = 0;
+      int cloakedHr = DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, sizeof(int));
+      if (cloakedHr == 0 && cloaked != 0) { return true; }
+
+      long exStyle = GetWindowLongPtr(hWnd, GWL_EXSTYLE);
+      if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_NOACTIVATE) != 0) { return true; }
+      // LAYERED + TRANSPARENT together == a click-through overlay layer
+      // (Electron/Chromium apps often park an oversized invisible one above
+      // their real window). The user can never click it, so it must never be
+      // a hover-pick target -- picking it is exactly the "selection frame
+      // larger than the visible window" bug. LAYERED alone is NOT enough to
+      // skip (plenty of normal windows are layered).
+      if ((exStyle & WS_EX_LAYERED) != 0 && (exStyle & WS_EX_TRANSPARENT) != 0) { return true; }
+
+      StringBuilder clsBuf = new StringBuilder(256);
+      GetClassName(hWnd, clsBuf, clsBuf.Capacity);
+      string className = clsBuf.ToString();
+      if (className == "CEF-OSC-WIDGET" || className == "IME" || className == "MSCTFIME UI") { return true; }
+
+      RECT frame;
+      int frameHr = DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, out frame, Marshal.SizeOf(typeof(RECT)));
+      if (frameHr != 0) {
+        if (!GetWindowRect(hWnd, out frame)) { return true; }
+        // DWM failed (e.g. desktop composition genuinely unavailable, such as
+        // some Remote Desktop sessions without hardware acceleration, or a
+        // handful of legacy/non-composited window classes) -- GetWindowRect's
+        // rect additionally includes Win10/11's invisible resize-border/
+        // click-target padding around ordinary top-level windows, which is
+        // exactly what DWMWA_EXTENDED_FRAME_BOUNDS exists to strip out. Left
+        // unmitigated, this produces a hover/auto-pick rect ~8-10px too wide
+        // on each affected edge at 125% DPI scaling (this module's own
+        // empirically-verified real-hardware comparison of GetWindowRect vs.
+        // DWMWA_EXTENDED_FRAME_BOUNDS for a normal top-level window found the
+        // padding is applied to the LEFT/RIGHT/BOTTOM edges only -- the TOP
+        // edge consistently matches between the two APIs with zero
+        // adjustment, since the visible title bar/client area starts exactly
+        // there). Approximate what DWM would have reported by shrinking
+        // those three edges by (SM_CXSIZEFRAME + SM_CXPADDEDBORDER) scaled to
+        // this window's own per-monitor DPI via GetSystemMetricsForDpi,
+        // rather than leaving the wider raw GetWindowRect bounds in place.
+        int dpi = SafeDpiForWindow(hWnd);
+        int borderX = SafeSystemMetric(SM_CXSIZEFRAME, dpi) + SafeSystemMetric(SM_CXPADDEDBORDER, dpi);
+        int borderY = SafeSystemMetric(SM_CYSIZEFRAME, dpi) + SafeSystemMetric(SM_CXPADDEDBORDER, dpi);
+        int adjLeft = frame.Left + borderX;
+        int adjRight = frame.Right - borderX;
+        int adjBottom = frame.Bottom - borderY;
+        // Only apply the correction if it leaves a sane, non-degenerate rect
+        // -- an unexpectedly small/borderless window (or a metrics query
+        // that returned something implausibly large) must never collapse or
+        // invert the rect; falling back to the uncorrected GetWindowRect
+        // bounds in that case is strictly safer than emitting garbage.
+        if (adjRight > adjLeft && adjBottom > frame.Top) {
+          frame.Left = adjLeft;
+          frame.Right = adjRight;
+          frame.Bottom = adjBottom;
+        }
+      }
+      int w = frame.Right - frame.Left;
+      int hgt = frame.Bottom - frame.Top;
+      if (w <= 0 || hgt <= 0) { return true; }
+
+      string clientPart = "-";
+      RECT clientRect;
+      if (GetClientRect(hWnd, out clientRect)) {
+        POINT topLeft;
+        topLeft.X = clientRect.Left;
+        topLeft.Y = clientRect.Top;
+        if (ClientToScreen(hWnd, ref topLeft)) {
+          int cw = clientRect.Right - clientRect.Left;
+          int ch = clientRect.Bottom - clientRect.Top;
+          clientPart = topLeft.X + "," + topLeft.Y + "," + cw + "," + ch;
+        }
+      }
+
+      if (sb.Length > 0) { sb.Append(';'); }
+      sb.Append(h).Append(',').Append(frame.Left).Append(',').Append(frame.Top).Append(',').Append(w).Append(',').Append(hgt).Append(',').Append(clientPart);
+      return true;
+    }, IntPtr.Zero);
+
+    return sb.ToString();
   }
 }
 `;
@@ -651,6 +892,112 @@ export async function getWindowTitle(hwnd) {
   if (!Number.isFinite(h) || h === 0) return '';
   const raw = await sendQuery(`[MMWheelHelper]::GetWindowTitle(${h})`);
   return raw == null ? '' : String(raw);
+}
+
+// Base64/UTF-16LE-decoded on the PowerShell side via
+// [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(...)) — see
+// ensureHoverHelperLoaded() below. UTF-8 (not UTF-16LE like -EncodedCommand)
+// because this goes through Add-Type's -TypeDefinition, which just wants a
+// plain .NET string; UTF-8 keeps the base64 payload ~33% smaller for the same
+// source, and there's no OS argv-length constraint here to have motivated
+// UTF-16LE in the first place (that was specifically -EncodedCommand's own
+// convention for powershell.exe's command-line parsing).
+let hoverHelperB64 = null;
+function getHoverHelperB64() {
+  if (hoverHelperB64 == null) {
+    hoverHelperB64 = Buffer.from(HOVER_CSHARP_SOURCE, 'utf8').toString('base64');
+  }
+  return hoverHelperB64;
+}
+
+// Tracks whether MMHoverHelper has been Add-Type'd onto the CURRENTLY
+// RUNNING helper process (`proc`) — a fresh helper process (first boot, or a
+// restart after a crash) has a brand-new AppDomain with no types beyond
+// MMWheelHelper (the one baked into the -EncodedCommand bootstrap), so this
+// must be tracked per-process, not as a one-time module-level flag. Stashed
+// directly on the child_process object so it can never point at a stale/
+// already-replaced `proc`.
+async function ensureHoverHelperLoaded() {
+  await ensureStarted();
+  const child = proc;
+  if (!child) throw new Error('wheel-inject: helper process unavailable after boot');
+  if (child.__mmHoverLoaded) return;
+  if (!child.__mmHoverLoadPromise) {
+    // Single-line by construction (base64 has no embedded newlines/quotes),
+    // satisfying sendCommand()'s "expr must be one line" contract the same
+    // way every other command here does — see the module doc banner's
+    // COMMAND PROTOCOL section and PROCESS ARCHITECTURE note for why a
+    // multi-line here-string Add-Type payload sent over stdin is NOT safe to
+    // use instead (empirically hangs the older `-Command -` reader; this
+    // helper's own ReadLine loop sidesteps that, but there is no reason to
+    // reintroduce a multi-line stdin payload when a single base64 token works
+    // just as well and is trivially provably "one line").
+    const expr = `Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${getHoverHelperB64()}')))`;
+    child.__mmHoverLoadPromise = sendCommand(expr, 5000).then(
+      () => { child.__mmHoverLoaded = true; },
+      (err) => { child.__mmHoverLoadPromise = null; throw err; }, // allow a retry on the next call
+    );
+  }
+  await child.__mmHoverLoadPromise;
+}
+
+/**
+ * One-shot enumeration of all qualifying top-level windows, for the
+ * screenshot overlay's "hover to auto-highlight the window under the
+ * cursor" feature. Returns an array (top-to-bottom z-order, matching
+ * EnumWindows' own visitation order) of
+ *   { hwnd: number, rect: {x,y,w,h}, client: {x,y,w,h} | null }
+ * where `rect`/`client` are PHYSICAL pixels in global virtual-desktop
+ * coordinates. `client` is null when the helper could not resolve the
+ * window's client-area screen bounds (GetClientRect/ClientToScreen
+ * failure) — the caller should fall back to `rect` in that case.
+ *
+ * Filtering (invisible/minimized/cloaked/tool-window/blacklisted-class/
+ * degenerate-rect windows, and any hwnd in `ignoreHwnds`) happens entirely
+ * on the C# side — see EnumTopWindows' own doc comment in HOVER_CSHARP_SOURCE
+ * above for the exact rules. No occlusion/z-order culling is done here or
+ * on the C# side; callers that need "topmost window at a point" semantics
+ * should derive that themselves from the returned z-order.
+ *
+ * Like resolveWindowAt()/isWindowValid()/getWindowTitle() (the other
+ * value-returning primitives in this module), this follows the existing
+ * convention of NOT swallowing errors: if the helper process is unavailable,
+ * crashes, or the command times out, the returned Promise REJECTS (same as
+ * sendQuery()'s own failure modes) rather than silently resolving to `[]`.
+ * Callers that want "best-effort, never throws" behavior should wrap this
+ * call in their own try/catch.
+ */
+export async function enumTopWindows(ignoreHwnds = []) {
+  await ensureHoverHelperLoaded();
+  const ignoreCsv = (Array.isArray(ignoreHwnds) ? ignoreHwnds : [])
+    .map((h) => Math.trunc(Number(h)))
+    .filter((h) => Number.isFinite(h) && h !== 0)
+    .join(',');
+  const raw = await sendQuery(`[MMHoverHelper]::EnumTopWindows('${ignoreCsv}')`);
+  const text = raw == null ? '' : String(raw);
+  if (!text) return [];
+  const out = [];
+  for (const rec of text.split(';')) {
+    if (!rec) continue;
+    const fields = rec.split(',');
+    if (fields.length < 6) continue; // malformed record — skip rather than throw
+    const hwnd = Number(fields[0]);
+    const x = Number(fields[1]);
+    const y = Number(fields[2]);
+    const w = Number(fields[3]);
+    const h = Number(fields[4]);
+    if (![hwnd, x, y, w, h].every(Number.isFinite)) continue;
+    let client = null;
+    if (fields.length >= 9 && fields[5] !== '-') {
+      const cx = Number(fields[5]);
+      const cy = Number(fields[6]);
+      const cw = Number(fields[7]);
+      const ch = Number(fields[8]);
+      if ([cx, cy, cw, ch].every(Number.isFinite)) client = { x: cx, y: cy, w: cw, h: ch };
+    }
+    out.push({ hwnd, rect: { x, y, w, h }, client });
+  }
+  return out;
 }
 
 /**

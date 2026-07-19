@@ -61,6 +61,9 @@
   const $stDone = document.getElementById('st-done');
   const $stCancel = document.getElementById('st-cancel');
   const $video = document.getElementById('cap-video');
+  const $winHover = document.getElementById('win-hover');
+  const $guideH = document.getElementById('guide-h');
+  const $guideV = document.getElementById('guide-v');
 
   const host = window.overlayHost;
 
@@ -70,6 +73,16 @@
   let startX = 0;
   let startY = 0;
   let curRect = { x: 0, y: 0, w: 0, h: 0 };
+
+  // ---- Hover window auto-pick ----
+  // Candidate top-level window rects pushed by main (host.onWindows), once
+  // per capture, asynchronously after the screenshot itself (see capture.js's
+  // pushHoverWindows()). Already local DIP (relative to this overlay's own
+  // top-left), z-order front-most first, clamped to this display, and
+  // occlusion-culled — no further processing needed here. Empty array (never
+  // pushed at all, or main's enumTopWindows degraded) simply means the hover
+  // highlight never lights up; every other overlay behaviour is unaffected.
+  let hoverWindows = [];
 
   // ---- Scroll-capture state (module-level; cleared entirely in resetState) ----
   let mode = 'normal'; // 'normal' | 'scroll' — which behaviour mouseup triggers
@@ -342,6 +355,61 @@
     const w = Math.abs(x1 - x0);
     const h = Math.abs(y1 - y0);
     return { x, y, w, h };
+  }
+
+  // First (front-most) hoverWindows rect containing (x, y), or null. Linear
+  // scan is fine — this is a handful of top-level windows per display, and it
+  // only ever runs on mousemove while idle (not dragging/scroll-capturing).
+  function findHoverRect(x, y) {
+    for (let i = 0; i < hoverWindows.length; i++) {
+      const r = hoverWindows[i];
+      if (!r) continue;
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r;
+    }
+    return null;
+  }
+
+  function hideWinHover() {
+    if ($winHover) $winHover.style.display = 'none';
+  }
+
+  function updateWinHover(x, y) {
+    const r = findHoverRect(x, y);
+    if (!r || !$winHover) { hideWinHover(); return; }
+    $winHover.style.display = 'block';
+    $winHover.style.left = r.x + 'px';
+    $winHover.style.top = r.y + 'px';
+    $winHover.style.width = r.w + 'px';
+    $winHover.style.height = r.h + 'px';
+  }
+
+  // ---- Full-screen crosshair guides (Snipaste/ShareX-style cursor aid) ----
+  // Two full-width/full-height 1px lines that track the cursor, helping
+  // confirm exact capture position. Shown whenever an overlay is armed and
+  // NOT mid scroll-capture (scrollState === null) — including while dragging
+  // a selection, where they conveniently mark the corner being dragged.
+  // display:none is the CSS default and both resetState()/onArm() call
+  // hideGuides() explicitly, so nothing ever shows at a stale/(0,0) position
+  // before the first real mousemove supplies real coordinates.
+  //
+  // The 'guides-active' body class (see overlay.html) is kept in lockstep
+  // with the guides' own visibility and is the ONLY thing that hides the
+  // native OS cursor (cursor:none) — so the cursor is never invisible except
+  // while the guides themselves are actually standing in for it: it stays
+  // visible for that first frame before any mousemove has occurred (the
+  // class isn't added yet) and comes back the instant scroll-capture hides
+  // the guides again (hideGuides() below always removes the class).
+  function hideGuides() {
+    if ($guideH) $guideH.style.display = 'none';
+    if ($guideV) $guideV.style.display = 'none';
+    document.body.classList.remove('guides-active');
+  }
+
+  function updateGuides(x, y) {
+    if (scrollState) { hideGuides(); return; } // no crosshair once scroll-capture starts
+    if ($guideH) { $guideH.style.display = 'block'; $guideH.style.top = y + 'px'; }
+    if ($guideV) { $guideV.style.display = 'block'; $guideV.style.left = x + 'px'; }
+    document.body.classList.add('guides-active');
   }
 
   function cancel() {
@@ -653,6 +721,7 @@
     clearWarn();
     stGateWarnKind = null;
     scrollState = 'starting';
+    hideGuides(); // crosshair is a pre-drag/pre-capture aid only
     setAutoButtonEnabled(false); // no frames to drive auto ticks against yet — see startGrabLoop()
     updateAutoButton();
     updateModeBadge(); // hides the badge now that capture has begun
@@ -1652,6 +1721,7 @@
     if (e.button !== 0) return; // only left-drag starts a selection
     if (scrollState) return; // selection phase is over once scroll-capture began
     e.preventDefault();
+    hideWinHover(); // dragging always wins over the auto-pick highlight
     dragging = true;
     committed = false;
     document.body.classList.add('dragging');
@@ -1662,9 +1732,22 @@
   });
 
   window.addEventListener('mousemove', (e) => {
+    // Crosshair guides: follow the cursor on every move (dragging or not)
+    // except during scroll-capture — updateGuides() itself checks
+    // scrollState, so this stays a single unconditional call here rather
+    // than duplicating that guard. Piggybacks on this existing listener
+    // instead of adding a third window 'mousemove' handler.
+    updateGuides(e.clientX, e.clientY);
     if (!dragging || scrollState) return;
     curRect = normRect(startX, startY, e.clientX, e.clientY);
     drawSelection(curRect);
+  });
+
+  // Hover auto-pick: only while idle (no drag in progress, not scroll-
+  // capturing) — see hoverWindows' declaration comment for the data contract.
+  window.addEventListener('mousemove', (e) => {
+    if (dragging || scrollState) return;
+    updateWinHover(e.clientX, e.clientY);
   });
 
   window.addEventListener('mouseup', (e) => {
@@ -1679,12 +1762,26 @@
       } else {
         commit(curRect);
       }
-    } else {
-      // Treat a click with no real drag as "keep selecting" — reset to scrim.
-      $sel.style.display = 'none';
-      $readout.style.display = 'none';
-      resetScrim();
+      return;
     }
+    // Tiny/no-drag click: if the pointer is currently over a candidate
+    // window rect (hover auto-pick), treat it as if the user had dragged
+    // exactly that rect — same mode branching as a real drag. The rect is
+    // already local DIP and clamped (see capture.js's pushHoverWindows()),
+    // so it can be handed straight to commit()/startScrollCapture().
+    const hit = findHoverRect(e.clientX, e.clientY);
+    if (hit) {
+      if (mode === 'scroll') {
+        startScrollCapture(hit);
+      } else {
+        commit(hit);
+      }
+      return;
+    }
+    // No drag, no window hit: keep selecting — reset to scrim (unchanged).
+    $sel.style.display = 'none';
+    $readout.style.display = 'none';
+    resetScrim();
   });
 
   // Esc cancels; L toggles normal/scroll mode before a selection has started.
@@ -1725,6 +1822,9 @@
     $sel.style.left = ''; $sel.style.top = ''; $sel.style.width = ''; $sel.style.height = '';
     $readout.style.display = 'none';
     resetScrim();
+    hoverWindows = [];
+    hideWinHover();
+    hideGuides();
 
     // --- scroll-capture resource teardown (pooled window reuse) ---
     stopAuto();
@@ -1801,6 +1901,17 @@
     });
     // main signals capture ended; clear state so the next show starts clean.
     host.onDisarm(() => { resetState(); });
+    // main pushes candidate top-level window rects for hover auto-pick, once
+    // per capture, asynchronously after the screenshot itself (see
+    // capture.js's pushHoverWindows()). Guarded: an older/mismatched preload
+    // build, or a wheel-inject.js without enumTopWindows, simply never calls
+    // this — hover auto-pick then just never lights up, no other overlay
+    // behaviour is affected.
+    if (typeof host.onWindows === 'function') {
+      host.onWindows((rects) => {
+        hoverWindows = Array.isArray(rects) ? rects : [];
+      });
+    }
     // main has finished wiring up click-through + content protection for the
     // scroll session, and hands us a seed cursor position; safe to start
     // pulling frames (stream first, falling back to host.grabFrame()).

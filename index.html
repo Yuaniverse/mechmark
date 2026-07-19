@@ -16,17 +16,20 @@
   <symbol id="ic-select" viewBox="0 0 24 24"><path d="M5 3 L5 19 L9.2 15 L11.8 21 L14 20 L11.4 14.2 L17 14 Z"></path></symbol>
   <symbol id="ic-linear" viewBox="0 0 24 24"><path d="M4 7 V17 M20 7 V17 M5.5 12 H18.5"></path><path d="M8 9.5 L5 12 L8 14.5"></path><path d="M16 9.5 L19 12 L16 14.5"></path></symbol>
   <symbol id="ic-chain" viewBox="0 0 24 24"><path d="M3 7 V17 M12 7 V17 M21 7 V17 M4.5 12 H10.5 M13.5 12 H19.5"></path><path d="M6.5 10.5 L4.5 12 L6.5 13.5 M17.5 10.5 L19.5 12 L17.5 13.5"></path></symbol>
+  <symbol id="ic-baseline" viewBox="0 0 24 24"><path d="M4 3 V21 M4 7 H9 M4 12.5 H14 M4 18 H19"></path><path d="M7 5.5 L9 7 L7 8.5 M12 11 L14 12.5 L12 14 M17 16.5 L19 18 L17 19.5"></path></symbol>
   <symbol id="ic-angle" viewBox="0 0 24 24"><path d="M5 19 H21 M5 19 L18 6"></path><path d="M12 19 A7 7 0 0 0 10 14.2"></path></symbol>
   <symbol id="ic-radius" viewBox="0 0 24 24"><circle cx="11" cy="13" r="7"></circle><path d="M11 13 L18 7"></path></symbol>
   <symbol id="ic-diameter" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"></circle><path d="M6 12 H18"></path><path d="M9 9.5 L6.5 12 L9 14.5"></path><path d="M15 9.5 L17.5 12 L15 14.5"></path></symbol>
   <symbol id="ic-leader" viewBox="0 0 24 24"><path d="M4 19 L11 12 L20 12"></path><path d="M4 19 L8 18 M4 19 L5.5 15.2"></path></symbol>
   <symbol id="ic-line" viewBox="0 0 24 24"><path d="M4 20 L20 4"></path></symbol>
   <symbol id="ic-crop" viewBox="0 0 24 24"><path d="M7 2 V16 a1 1 0 0 0 1 1 H21 M2 7 H16 a1 1 0 0 0 1 1 V22"></path></symbol>
+  <symbol id="ic-breakline" viewBox="0 0 24 24"><path d="M2 8 L6 4 L10 8 L14 4 L18 8 L22 4"></path><path d="M2 16 L6 12 L10 16 L14 12 L18 16 L22 12"></path></symbol>
   <symbol id="ic-bgremove" viewBox="0 0 24 24"><path d="M4 20 L12 12"></path><path d="M13.5 10.5 L15 9"></path><path d="M18 3 v4 M16 5 h4"></path><path d="M20.5 10 v3 M19 11.5 h3"></path><path d="M13 2.5 v3 M11.5 4 h3"></path></symbol>
   <symbol id="ic-ocrtext" viewBox="0 0 24 24"><path d="M4 8 V4 H8 M16 4 H20 V8 M20 16 V20 H16 M8 20 H4 V16"></path><path d="M7.5 10.2 H16.5 M7.5 13.8 H13"></path></symbol>
   <symbol id="ic-arrow" viewBox="0 0 24 24"><path d="M5 19 L19 5"></path><path d="M19 5 L12.5 6 M19 5 L18 11.5"></path></symbol>
   <symbol id="ic-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"></rect></symbol>
   <symbol id="ic-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"></circle></symbol>
+  <symbol id="ic-revcloud" viewBox="0 0 24 24"><path d="M5.5 6.5 A2 2 0 0 1 9 5.3 A2 2 0 0 1 12.5 5.3 A2 2 0 0 1 16 5.3 A2 2 0 0 1 19.5 6.5 A2 2 0 0 1 19 10.3 A2 2 0 0 1 19 14.3 A2 2 0 0 1 19.5 18 A2 2 0 0 1 16 19.2 A2 2 0 0 1 12.5 19.2 A2 2 0 0 1 9 19.2 A2 2 0 0 1 5.5 18 A2 2 0 0 1 6 14.3 A2 2 0 0 1 6 10.3 A2 2 0 0 1 5.5 6.5 Z"></path></symbol>
   <symbol id="ic-text" viewBox="0 0 24 24"><path d="M6 6 H18 M12 6 V18 M9.5 18 H14.5"></path></symbol>
   <symbol id="ic-pen" viewBox="0 0 24 24"><path d="M15 4 L20 9 L9 20 L4 20 L4 15 Z"></path><path d="M13 6 L18 11"></path></symbol>
   <symbol id="ic-highlighter" viewBox="0 0 24 24"><path d="M9 3 H16 V10 L12.5 13.5 L9 10 Z"></path><path d="M6 20 H18"></path></symbol>
@@ -65,7 +68,7 @@
   <div class="stylebar">
    <div class="sb-scroll">
     <!-- line width -->
-    <div class="sb-group">
+    <div class="sb-group" id="grp-lineWidth">
       <span class="sb-label">線粗</span>
       <div class="stepper" data-stepper="lineWidth">
         <button class="step-btn" data-step="-1">−</button>
@@ -75,7 +78,7 @@
     </div>
     <div class="sb-div"></div>
     <!-- text size -->
-    <div class="sb-group">
+    <div class="sb-group" id="grp-textSize">
       <span class="sb-label">文字</span>
       <div class="stepper" data-stepper="textSize">
         <button class="step-btn" data-step="-1">−</button>
@@ -106,6 +109,16 @@
       <button class="seg-cell active" data-dimarrowends="both" title="雙向箭頭 (E)"><svg width="20" height="12" fill="none"><path d="M3 2 V10 M17 2 V10 M4 6 H16" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.5 4.5 L3.5 6 L5.5 7.5 M14.5 4.5 L16.5 6 L14.5 7.5" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button class="seg-cell" data-dimarrowends="one" title="單向箭頭 (E)：選取後按 R 換端"><svg width="20" height="12" fill="none"><path d="M3 2 V10 M17 2 V10 M4 6 H16" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.5 4.5 L16.5 6 L14.5 7.5" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     </div>
+    <!-- arrow-tool head style: visible when arrow tool or an arrow-mark selection is active -->
+    <div class="segmented" id="arrowHead" style="display:none">
+      <button class="seg-cell active" data-arrowhead="arrow" title="實心箭頭"><svg width="20" height="12" fill="none"><path d="M3 6 H13" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round"/><path d="M18 6 L11 3.2 L11 8.8 Z" fill="#1f2430"/></svg></button>
+      <button class="seg-cell" data-arrowhead="dot" title="圓點"><svg width="20" height="12" fill="none"><path d="M3 6 H13" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round"/><circle cx="15.5" cy="6" r="2.6" fill="#1f2430"/></svg></button>
+    </div>
+    <!-- break-line cut style: visible when the break-line shorten tool is active -->
+    <div class="segmented" id="breakMode" style="display:none">
+      <button class="seg-cell active" data-breakmode="zigzag" title="鋸齒"><svg width="20" height="12" fill="none"><path d="M2 8 L6 4 L10 8 L14 4 L18 8" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button class="seg-cell" data-breakmode="wavy" title="波浪"><svg width="20" height="12" fill="none"><path d="M2 6 C 5 2, 8 2, 11 6 C 14 10, 17 10, 19 6" stroke="#6b7280" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
     <div class="sb-div"></div>
     <!-- fill (rect / circle, PowerPoint-style) -->
     <div class="sb-group fills" id="fills">
@@ -125,7 +138,7 @@
       <button class="spec-btn" data-glyph="→">→</button>
       <button class="spec-btn" data-glyph="±">±</button>
       <button class="spec-btn" data-glyph="°">°</button>
-      <button class="spec-btn" data-glyph="⌀">⌀</button>
+      <button class="spec-btn" data-glyph="↧">↧</button>
     </div>
    </div>
     <!-- right cluster: pinned outside the scroll area so it's never scrolled off (#1) -->

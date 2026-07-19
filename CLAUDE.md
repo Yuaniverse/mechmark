@@ -42,8 +42,13 @@ src/
 
   tools/
     select.js    — Selection, drag, handle editing, box-select
-    linear.js    — Linear dimension (reference implementation for all dimension tools)
-    chain.js     — Continuous/chain dimension mode (shares linear.js logic)
+    linear.js    — Linear dimension (reference implementation for all dimension tools).
+                   Also owns continuous/chain mode: tool.mode = 'single' | 'chain', set from the
+                   linear combo's flyout in main.js. There is no separate chain tool module.
+    baseline.js  — Baseline/parallel dimension stack (ISO 129): click a baseline edge, then each
+                   further click drops one kind:'linear' segment (foot->target) stacked outward;
+                   edge + segments share a plain-string groupId (never an object reference) for
+                   group-select in select.js
     angle.js     — Angle dimension (4-point two-line)
     radius.js    — Radius annotation (3-point circle fit → R label)
     diameter.js  — Diameter annotation (3-point circle fit → Ø label)
@@ -128,6 +133,10 @@ The app:// scheme serves the repo root over a privileged custom protocol so ES m
 4. The module is auto-loaded by `loadOptional()` — no other registration needed.
 
 The `linear.js` tool is the canonical reference; copy its structure for new dimension tools.
+
+## UI 整合原則
+
+每次新增功能時，必須審慎考慮如何把功能塞進既有 UI（工具列、side rail、選單等），優先保持版面簡潔，避免為了塞入新功能而讓介面變擁擠或破壞既有排版邏輯。動手實作前先想清楚放置位置與呈現方式，而不是先做完功能再回頭硬塞進 UI。
 
 ## 預設工作模式：Orchestrator
 

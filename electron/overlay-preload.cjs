@@ -31,6 +31,14 @@ contextBridge.exposeInMainWorld('overlayHost', {
   cancel() {
     ipcRenderer.send('overlay:cancel');
   },
+  // main -> renderer: candidate top-level window rects for hover auto-pick,
+  // pushed once per capture (best-effort, may never arrive at all — see
+  // capture.js's pushHoverWindows()). rects = Array<{x,y,w,h}>, already local
+  // DIP (relative to this overlay's own top-left), z-order front-most first,
+  // clamped to this display, and occlusion-culled.
+  onWindows(cb) {
+    ipcRenderer.on('overlay:windows', (_e, rects) => cb(rects));
+  },
   // ---- Scroll capture (long screenshot) ----
   // Tell main which rect (DIP, relative to this overlay) the scroll capture is
   // framed to; main replies with 'overlay:scroll-ready' once it has wired up

@@ -10,9 +10,24 @@
       width: 100%; height: 100%;
       overflow: hidden;
       background: transparent;
-      cursor: crosshair;
+      cursor: crosshair; /* fallback only — the instant an overlay is shown,
+        before the first real mousemove has positioned the crosshair guides
+        (see overlay.js's updateGuides()), so the pointer is never fully
+        invisible even for that first frame. */
       user-select: none;
       -webkit-user-select: none;
+    }
+    /* Once the crosshair guides (#guide-h/#guide-v) are actually on screen,
+       the native OS cursor is redundant (the guides already mark its exact
+       position) — hide it. overlay.js's updateGuides()/hideGuides() toggle
+       this class in lockstep with the guides themselves, so cursor:none is
+       NEVER applied while the guides are hidden (pre-first-mousemove, or
+       during scroll-capture — see body.scroll-capturing below) — only while
+       they're the ones doing the pointing. #scroll-toolbar/its buttons have
+       their own higher-specificity `cursor: pointer` (ID selector), which
+       this class cannot override regardless of source order. */
+    body.guides-active {
+      cursor: none;
     }
     /* The frozen screenshot fills the whole overlay (1 CSS px == 1 DIP). */
     #shot {
@@ -49,6 +64,48 @@
       box-shadow: none;
       background: transparent;
       pointer-events: none;
+    }
+    /* Hover auto-pick highlight: shown over whichever candidate top-level
+       window rect (pushed by main, see overlay.js's host.onWindows) the
+       mouse is currently over, before any drag starts. Coordinates with
+       #sel's blue accent but stays visually distinct (filled + outer dark
+       stroke, no drop shadow) so it never gets mistaken for an active
+       drag-selection. */
+    #win-hover {
+      position: fixed;
+      display: none;
+      border: 2px solid #4da3ff;
+      background: rgba(77, 163, 255, 0.10);
+      box-shadow: 0 0 0 1px rgba(8, 11, 16, 0.7);
+      pointer-events: none;
+      z-index: 3;
+    }
+    /* Full-screen crosshair guides that follow the cursor (Snipaste/ShareX-
+       style), helping confirm exact capture position. Kept as a true 1px
+       hairline: a near-opaque line color carries visibility on its own (no
+       thick outline), plus only a very faint 1px dark box-shadow — just
+       enough anti-halation to stay visible on a bright source image without
+       visually reading as a 3px-thick bar. Sit above #win-hover (which only
+       covers a candidate window's rect) but below #readout (the live
+       px-size label). display:none until the first real mousemove after an
+       arm — see overlay.js's updateGuides(). */
+    #guide-h {
+      position: fixed;
+      left: 0; width: 100%; height: 1px;
+      display: none;
+      background: rgba(77, 163, 255, 0.85);
+      box-shadow: 0 0 0 1px rgba(8, 11, 16, 0.25);
+      pointer-events: none;
+      z-index: 6;
+    }
+    #guide-v {
+      position: fixed;
+      top: 0; height: 100%; width: 1px;
+      display: none;
+      background: rgba(77, 163, 255, 0.85);
+      box-shadow: 0 0 0 1px rgba(8, 11, 16, 0.25);
+      pointer-events: none;
+      z-index: 6;
     }
     /* Live size readout. */
     #readout {
@@ -114,6 +171,10 @@
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
       user-select: none;
       -webkit-user-select: none;
+      cursor: default; /* explicit: the panel background itself (not a
+        button) is only ever shown during scroll-capturing, which already
+        restores a visible cursor (see body.scroll-capturing below) — stated
+        here too so it doesn't silently depend on that inheritance chain. */
       z-index: 20;
     }
     #scroll-toolbar #st-height {
@@ -167,11 +228,23 @@
        and this window itself must stay fully transparent. */
     body.scroll-capturing {
       background: transparent;
+      /* Crosshair guides are hidden the whole time scroll-capturing is
+         active (see overlay.js's startScrollCapture()/hideGuides()), so the
+         native cursor must come back — the user is now pointing at the real
+         target window/toolbar underneath, not framing a new selection.
+         Same specificity as body.guides-active (both one class + one
+         element); the two are mutually exclusive in practice (hideGuides()
+         always runs before/alongside this class being added), but this is
+         stated explicitly rather than left to rely on that ordering. */
+      cursor: default;
     }
     body.scroll-capturing #shot,
     body.scroll-capturing .scrim,
     body.scroll-capturing #hint,
     body.scroll-capturing #readout,
+    body.scroll-capturing #win-hover,
+    body.scroll-capturing #guide-h,
+    body.scroll-capturing #guide-v,
     body.scroll-capturing #mode-badge {
       display: none !important;
     }
@@ -184,6 +257,9 @@
   <div class="scrim" id="scrim-left"></div>
   <div class="scrim" id="scrim-right"></div>
   <div id="sel"></div>
+  <div id="win-hover"></div>
+  <div id="guide-h"></div>
+  <div id="guide-v"></div>
   <div id="readout"></div>
   <div id="mode-badge">長截圖模式 — 框選要捲動擷取的區域</div>
   <div id="scroll-toolbar">

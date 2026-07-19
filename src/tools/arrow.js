@@ -3,21 +3,29 @@
 // dragging the head endpoint past the tail, or via type.reverse().
 
 import { sub, add, scale, norm, dist, distToSegment, angleOf, snapAngle } from '../geom.js';
-import { strokePath, drawIsoArrow, arrowLen } from '../draw.js';
+import { strokePath, drawIsoArrow, drawDotHead, arrowLen } from '../draw.js';
 import * as style from '../style.js';
 
 function render(ctx, o) {
   const col = o.style.color, lw = o.style.lineWidth;
   const dash = style.dashFor(o.style.lineStyle, lw);
   const aL = arrowLen(lw), dir = norm(sub(o.b, o.a));
-  // stop the shaft at the arrowhead base so the (thick) line never swallows the
-  // sharp tip — keeps the point crisp at any line width (#2)
-  const cut = Math.min(0.68 * aL, dist(o.a, o.b) * 0.5);
+  const dot = (o.style.arrowHead || 'arrow') === 'dot';
   const both = o.style.arrowEnds === 'both';
-  const shaftA = both ? add(o.a, scale(dir, cut)) : o.a;
-  strokePath(ctx, [shaftA, add(o.b, scale(dir, -cut))], { color: col, width: lw, dash });
-  drawIsoArrow(ctx, o.b, angleOf(dir), aL, col);
-  if (both) drawIsoArrow(ctx, o.a, angleOf(sub(o.a, o.b)), aL, col);
+  if (dot) {
+    // dot heads sit centred on the endpoint — no shaft shortening needed.
+    strokePath(ctx, [o.a, o.b], { color: col, width: lw, dash });
+    drawDotHead(ctx, o.b, aL, col);
+    if (both) drawDotHead(ctx, o.a, aL, col);
+  } else {
+    // stop the shaft at the arrowhead base so the (thick) line never swallows the
+    // sharp tip — keeps the point crisp at any line width (#2)
+    const cut = Math.min(0.68 * aL, dist(o.a, o.b) * 0.5);
+    const shaftA = both ? add(o.a, scale(dir, cut)) : o.a;
+    strokePath(ctx, [shaftA, add(o.b, scale(dir, -cut))], { color: col, width: lw, dash });
+    drawIsoArrow(ctx, o.b, angleOf(dir), aL, col);
+    if (both) drawIsoArrow(ctx, o.a, angleOf(sub(o.a, o.b)), aL, col);
+  }
 }
 
 export const type = {
