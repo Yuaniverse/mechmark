@@ -31,6 +31,7 @@ await loadOptional([
 for (const m of MODULES) register(m);
 const bgApi = MODULES.find((m) => m.id === 'bgremove')?.api ?? null;
 const ocrApi = MODULES.find((m) => m.id === 'ocrtext')?.api ?? null;
+const balloonApi = MODULES.find((m) => m.id === 'balloon')?.api ?? null;
 
 // Show the running version in the title bar, read straight from package.json
 // (served at the repo root by both the dev server and the app:// protocol) so
@@ -80,6 +81,9 @@ const ui = {
   beginTextInput: (opts) => beginTextInput(opts),
   endTextInput: () => endTextInput(),
   beginFcfEditor: (opts) => fcfEditor.open(opts),
+  // `toast` is a hoisted function declaration (defined further below), safe to
+  // reference here — same convention as the ocrApi.init() call just after.
+  toast,
 };
 
 const app = new App(canvas, scene, ui);
@@ -525,7 +529,7 @@ function toast(msg, bad, duration = 1600) {
 // on-canvas guidance otherwise, so first-time use of e.g. angle/radius is guesswork.
 const DEFAULT_HINT = '按住 Shift：暫時切換正交鎖定（開↔關）';
 const TOOL_HINTS = {
-  select: '點擊選取、拖曳移動；Delete 刪除、Ctrl+D 複製',
+  select: '點擊選取、拖曳移動；Delete 刪除、Shift+Delete 刪除並遞補球標編號、Ctrl+D 複製',
   crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
   bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消',
   ocrtext: '拖曳選取辨識出的文字（雙擊選整行）→ Ctrl+C 複製純文字；Esc 清除選取',
@@ -543,7 +547,7 @@ const TOOL_HINTS = {
   text: '點擊畫布輸入文字',
   pen: '按住拖曳自由繪製',
   highlighter: '按住拖曳繪製螢光筆線條',
-  balloon: '點擊放置球標 → 輸入編號',
+  balloon: '點擊放置球標、拖曳＝帶指引箭頭 → 輸入編號',
 };
 function updateStatusHint(toolId) {
   document.getElementById('status-hint').textContent = TOOL_HINTS[toolId] || DEFAULT_HINT;
@@ -592,6 +596,7 @@ function renderHelpPanel() {
     helpRow('重做', 'Ctrl+Y'),
     helpRow('存成 PNG', 'Ctrl+S'),
     helpRow('刪除選取物件（選取模式）', 'Delete'),
+    helpRow('刪除並遞補球標編號（選取模式）', 'Shift+Delete'),
     helpRow('正交鎖定 開／關', 'F8'),
     helpRow('暫時反轉正交鎖定', '按住 Shift'),
     helpRow('翻轉箭頭方向（選取模式，有選取時）', 'R'),
@@ -699,11 +704,19 @@ for (const el of [document.getElementById('inline-input'), document.getElementBy
 // Internal object clipboard (separate from the OS clipboard used for images).
 let objClipboard = [];
 let pasteCount = 0;
+// Written (best-effort) to the OS clipboard as text/plain whenever we copy
+// objects internally, so the OS 'paste' handler below can tell "user wants to
+// paste the objects they just copied in THIS app" apart from "user switched to
+// another app, copied something else (or nothing), and is now pasting here" —
+// without permanently hijacking Ctrl+V the way an unconditional objClipboard.length
+// check would (that broke pasting external images after any internal copy).
+const OBJ_CLIPBOARD_SENTINEL = 'mechmark/objects-v1';
 function copySelection() {
   const objs = [...app.selection].map((id) => scene.byId(id)).filter(Boolean);
   if (!objs.length) return false;
   objClipboard = objs.map((o) => JSON.parse(JSON.stringify(o)));
   pasteCount = 0;
+  navigator.clipboard?.writeText(OBJ_CLIPBOARD_SENTINEL).catch(() => {});
   return true;
 }
 function pasteClipboard() {
@@ -718,6 +731,16 @@ function pasteClipboard() {
     delete o._labelPos;   // transient render cache — recomputed on draw
     delete o._frameBox;   // transient render cache — recomputed on draw
     app.env.typeFor(o.kind)?.translate?.(o, off, off);
+    // A pasted/duplicated balloon must NOT keep its original number (that's an
+    // instant duplicate) — give it a fresh one, and note it committed right
+    // away so a second balloon in the same paste continues from it. Balloons
+    // with a non-numeric label (a part code) sit outside the numbering scheme
+    // and are copied verbatim.
+    if (o.kind === 'balloon' && balloonApi && balloonApi.parseNumber(o.text) !== null) {
+      const n = balloonApi.next(scene);
+      o.text = String(n);
+      balloonApi.noteCommitted(n);
+    }
     ids.push(scene.add(o).id);
   }
   app.setTool('select');
@@ -754,8 +777,8 @@ document.addEventListener('keydown', (e) => {
     savePNG(scene, currentFilename()).then(() => toast('已儲存 PNG')).catch(() => toast('儲存失敗', true));
     return;
   }
-  // Copy / paste / duplicate objects. Image paste stays on the OS 'paste' event
-  // below; Ctrl+V here only fires when the internal object clipboard is non-empty.
+  // Copy / duplicate objects. Paste (both external images and the internal
+  // object clipboard) is handled entirely by the OS 'paste' event below.
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     const ck = e.key.toLowerCase();
     if (ck === 'c') {
@@ -772,12 +795,32 @@ document.addEventListener('keydown', (e) => {
         .catch(() => toast('複製失敗', true));
       return;
     }
-    if (ck === 'v' && objClipboard.length) { e.preventDefault(); pasteClipboard(); return; }
+    // Ctrl+V is intentionally NOT handled here: pasting (both external images
+    // and the internal object clipboard) is routed entirely through the OS
+    // 'paste' event handler below, so it works the same whether the browser
+    // fires it via keyboard, the Edit menu, or a touch/pen gesture — and so an
+    // internal copy earlier in the session can never permanently swallow
+    // Ctrl+V and block pasting external images afterwards.
     if (ck === 'd' && app.selection.size) { e.preventDefault(); if (copySelection()) pasteClipboard(); return; }
   }
   // Only delete via keyboard in select mode — otherwise Backspace mid-creation
   // (e.g. between dimension clicks) would silently destroy a prior selection.
-  if ((e.key === 'Delete' || e.key === 'Backspace') && app.activeToolId === 'select') { app.deleteSelection(); return; }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && app.activeToolId === 'select') {
+    // Plain Delete/Backspace: keep-gap (freed numbers just become refillable).
+    // Shift+Delete: renumber every surviving balloon above a deleted number
+    // down by one. Both run inside deleteSelection()'s single undo snapshot.
+    app.deleteSelection((deletedObjects) => {
+      if (!balloonApi) return;
+      const nums = deletedObjects
+        .filter((o) => o.kind === 'balloon')
+        .map((o) => balloonApi.parseNumber(o.text))
+        .filter((n) => n !== null);
+      if (!nums.length) return;
+      if (e.shiftKey) { balloonApi.renumberAfterDelete(scene, nums); toast('已遞補重編球標'); }
+      else balloonApi.noteDeleted(nums);
+    });
+    return;
+  }
   if (app.onKeyDown(e)) return; // active tool consumed (Esc etc.)
   const k = e.key.toLowerCase();
   // R flips the selected object's arrows in select mode (FR-MARK-1): dimensions
@@ -807,9 +850,97 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keyup', (e) => app.onKeyUp(e));
 
 // ===== Paste / drag-drop image (FR-IO-2) =====
+// Priority: (a) a real image/* FILE item on the DOM ClipboardEvent (the common
+// browser/OS-clipboard case) → (b) Electron's OS-clipboard fallback, for
+// sources like PowerPoint that register EMF + a "PNG" format Chromium never
+// surfaces as image/* here (also the preferred path when PowerPoint *also*
+// puts an image/svg+xml string item on the clipboard — see below) → (c) a
+// same-tick synchronous getAsString() read of an image/svg+xml STRING item,
+// only reached in a plain browser with no Electron bridge → (d) the internal
+// object clipboard, but ONLY when the OS clipboard's text/plain is our own
+// sentinel (or the paste event carries no clipboard items at all, e.g. a
+// synthetic/DevTools paste) — never as a blind fallback, so switching apps
+// and copying something else (or nothing) doesn't cause a stale internal
+// copy to reappear on the canvas.
+//
+// PowerPoint images that carry a vector representation register BOTH an
+// image/svg+xml item (kind: "string") and an image/png item (kind: "file") —
+// the SVG item is listed first. The old code picked the first item whose
+// `type` started with "image/" regardless of `kind`, so it grabbed the SVG
+// string item and called `.getAsFile()` on it, which returns null per spec
+// for a string-kind item; the null was then handed to loadImageInto(), which
+// threw deep inside (isHeic() reading `.type` off null) as an *unhandled*
+// promise rejection — paste silently did nothing, no toast, no error. Now we
+// only ever pick a file-kind item here, and handle the string-kind SVG case
+// explicitly and safely.
 window.addEventListener('paste', async (e) => {
-  const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
-  if (item) { await loadImageInto(scene, item.getAsFile()); afterImage(); }
+  // Text inputs / the inline text-object editor / the FCF editor own paste
+  // for themselves — don't intercept or preventDefault anything there.
+  const t = e.target;
+  const isTextTarget = t && (
+    t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable
+  );
+  if (isTextTarget || activeEditor || fcfEditor.isOpen()) return;
+
+  // Snapshot both clipboardData reads synchronously, before any await: Chromium
+  // tears down the DataTransfer once the paste event's synchronous dispatch ends,
+  // so getData() called after an `await` (e.g. the readClipboardImage() round
+  // trip below) silently returns '' — which broke the sentinel check in the
+  // internal-object-clipboard branch under Electron.
+  const items = [...(e.clipboardData?.items || [])];
+  const text = e.clipboardData?.getData('text/plain') || '';
+  const imageItem = items.find((i) => i.kind === 'file' && i.type.startsWith('image/'));
+  if (imageItem) {
+    e.preventDefault();
+    try {
+      await loadImageInto(scene, imageItem.getAsFile());
+      afterImage();
+    } catch {
+      toast('貼上圖片失敗', true);
+    }
+    return;
+  }
+
+  if (window.mechmarkHost?.readClipboardImage) {
+    try {
+      const bytes = await window.mechmarkHost.readClipboardImage();
+      if (bytes) {
+        e.preventDefault();
+        try {
+          await loadImageInto(scene, new Blob([bytes], { type: 'image/png' }));
+          afterImage();
+        } catch {
+          toast('貼上圖片失敗', true);
+        }
+        return;
+      }
+    } catch { /* fall through to the internal-clipboard path below */ }
+  }
+
+  // No Electron bridge (plain browser) and no file-kind image item: fall back
+  // to a same-tick synchronous getAsString() read of an image/svg+xml string
+  // item, since the DataTransfer is torn down once this handler yields to an
+  // await/microtask boundary that crosses the synchronous dispatch.
+  const svgItem = items.find((i) => i.kind === 'string' && i.type === 'image/svg+xml');
+  if (svgItem && !window.mechmarkHost?.readClipboardImage) {
+    e.preventDefault();
+    const svgText = await new Promise((resolve) => svgItem.getAsString(resolve));
+    try {
+      await loadImageInto(scene, new Blob([svgText], { type: 'image/svg+xml' }));
+      afterImage();
+    } catch {
+      toast('貼上圖片失敗', true);
+    }
+    return;
+  }
+
+  if (objClipboard.length) {
+    const noItems = items.length === 0;
+    if (text === OBJ_CLIPBOARD_SENTINEL || noItems) {
+      e.preventDefault();
+      pasteClipboard();
+    }
+  }
 });
 wrap.addEventListener('dragover', (e) => { e.preventDefault(); wrap.classList.add('drag-over'); });
 wrap.addEventListener('dragleave', () => wrap.classList.remove('drag-over'));

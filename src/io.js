@@ -250,6 +250,7 @@ async function decodeHeic(blob) {
 
 // Load an image File/Blob into the scene as the base capture.
 export async function loadImageInto(scene, blob) {
+  if (!blob) throw new Error('loadImageInto: no image data');
   if (await isHeic(blob)) {
     const cv = await decodeHeic(blob);
     scene.setImage(cv, cv.width, cv.height);

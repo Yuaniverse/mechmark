@@ -5,6 +5,7 @@
 
 import { bboxOf, bboxIntersects } from '../geom.js';
 import { snapTranslate, drawGuides } from '../snap.js';
+import balloon from './balloon.js';
 
 let drag = null;     // { kind:'move'|'handle'|'marquee', ... }
 let last = null;     // last world point
@@ -131,7 +132,19 @@ export const tool = {
         // text; keep a balloon's prior number rather than blanking it.
         if (t === '' && hit.obj.kind === 'text') { env.scene.remove(hit.obj.id); env.requestRender(); return; }
         if (t === '' && hit.obj.kind === 'balloon') { env.requestRender(); return; }
-        ed.set(text); env.requestRender();
+        ed.set(text);
+        // Manual renumbering is allowed to collide (unlike auto-number) — just
+        // surface it so the mistake doesn't go unnoticed, and keep lastPlaced
+        // in sync so the NEXT auto-numbered balloon continues from this one.
+        if (hit.obj.kind === 'balloon') {
+          const n = balloon.api.parseNumber(text);
+          if (n !== null) {
+            balloon.api.noteCommitted(n);
+            const dup = env.scene.objects.some((o) => o.kind === 'balloon' && o.id !== hit.obj.id && balloon.api.parseNumber(o.text) === n);
+            if (dup) env.toast?.(`球標編號 ${n} 重複`, true, 3000);
+          }
+        }
+        env.requestRender();
       },
       onCancel: () => { env.requestRender(); },
     });

@@ -81,6 +81,9 @@ export class App {
       typeFor,
       hitTest: (world, opts) => self.hitTest(world, opts),
       setTool: (id) => self.setTool(id),
+      // Off-canvas feedback (e.g. a manual balloon-number collision) — routed
+      // through the ui hook so tools never touch the DOM directly.
+      toast: (msg, bad, dur) => self.ui.toast?.(msg, bad, dur),
     };
   }
 
@@ -301,10 +304,18 @@ export class App {
     if (ev.code === 'Space') this._space = false;
   }
 
-  deleteSelection() {
+  // afterRemove(deletedObjects), if given, runs AFTER scene.remove() but before
+  // no further scene.commit() happens — so any object it mutates in place
+  // (e.g. balloon renumbering) lands in the same undo snapshot as the delete
+  // itself, and a single undo restores both the removed objects and whatever
+  // afterRemove touched.
+  deleteSelection(afterRemove) {
     if (!this.selection.size) return;
     this.scene.commit();
-    this.scene.remove([...this.selection]);
+    const ids = [...this.selection];
+    const deletedObjects = ids.map((id) => this.scene.byId(id)).filter(Boolean);
+    this.scene.remove(ids);
+    afterRemove?.(deletedObjects);
     this.selection.clear();
     this._selChanged();
   }

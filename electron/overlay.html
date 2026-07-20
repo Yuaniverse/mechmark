@@ -10,7 +10,7 @@
       width: 100%; height: 100%;
       overflow: hidden;
       background: transparent;
-      cursor: crosshair;
+      cursor: none;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -50,6 +50,18 @@
       background: transparent;
       pointer-events: none;
     }
+    /* Full-screen crosshair guide lines that follow the cursor, replacing the
+       hidden system cursor (see html,body cursor: none above). */
+    #cx-h, #cx-v {
+      position: fixed;
+      background: #4da3ff;
+      opacity: 0.6;
+      pointer-events: none;
+      display: none;
+    }
+    #cx-h { left: 0; width: 100%; height: 1px; }
+    #cx-v { top: 0; height: 100%; width: 1px; }
+
     /* Live size readout. */
     #readout {
       position: fixed;
@@ -167,12 +179,15 @@
        and this window itself must stay fully transparent. */
     body.scroll-capturing {
       background: transparent;
+      cursor: default;
     }
     body.scroll-capturing #shot,
     body.scroll-capturing .scrim,
     body.scroll-capturing #hint,
     body.scroll-capturing #readout,
-    body.scroll-capturing #mode-badge {
+    body.scroll-capturing #mode-badge,
+    body.scroll-capturing #cx-h,
+    body.scroll-capturing #cx-v {
       display: none !important;
     }
   </style>
@@ -184,6 +199,8 @@
   <div class="scrim" id="scrim-left"></div>
   <div class="scrim" id="scrim-right"></div>
   <div id="sel"></div>
+  <div id="cx-h"></div>
+  <div id="cx-v"></div>
   <div id="readout"></div>
   <div id="mode-badge">長截圖模式 — 框選要捲動擷取的區域</div>
   <div id="scroll-toolbar">

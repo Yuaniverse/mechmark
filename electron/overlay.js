@@ -48,6 +48,8 @@
 
   const $shot = document.getElementById('shot');
   const $sel = document.getElementById('sel');
+  const $cxH = document.getElementById('cx-h');
+  const $cxV = document.getElementById('cx-v');
   const $readout = document.getElementById('readout');
   const $top = document.getElementById('scrim-top');
   const $bottom = document.getElementById('scrim-bottom');
@@ -334,6 +336,18 @@
     if (rx > maxX) rx = Math.max(0, maxX);
     $readout.style.left = rx + 'px';
     $readout.style.top = ry + 'px';
+  }
+
+  function moveCrosshair(x, y) {
+    $cxH.style.display = 'block';
+    $cxV.style.display = 'block';
+    $cxH.style.top = y + 'px';
+    $cxV.style.left = x + 'px';
+  }
+
+  function hideCrosshair() {
+    $cxH.style.display = 'none';
+    $cxV.style.display = 'none';
   }
 
   function normRect(x0, y0, x1, y1) {
@@ -645,6 +659,7 @@
     }
     scrollRect = rect;
     document.body.classList.add('scroll-capturing');
+    hideCrosshair();
     $sel.classList.add('scroll-frame');
     positionScrollFrame(rect);
     $readout.style.display = 'none';
@@ -1667,6 +1682,15 @@
     drawSelection(curRect);
   });
 
+  window.addEventListener('mousemove', (e) => {
+    if (scrollState) { hideCrosshair(); return; }
+    moveCrosshair(e.clientX, e.clientY);
+  });
+
+  window.addEventListener('mouseout', (e) => {
+    if (!e.relatedTarget) hideCrosshair();
+  });
+
   window.addEventListener('mouseup', (e) => {
     if (!dragging || e.button !== 0) return;
     dragging = false;
@@ -1724,6 +1748,7 @@
     $sel.classList.remove('scroll-frame');
     $sel.style.left = ''; $sel.style.top = ''; $sel.style.width = ''; $sel.style.height = '';
     $readout.style.display = 'none';
+    hideCrosshair();
     resetScrim();
 
     // --- scroll-capture resource teardown (pooled window reuse) ---

@@ -2,9 +2,15 @@
 // A circle with an item number, optionally with a leader arrow to the part.
 // Create by DRAGGING from the part to where the balloon sits → balloon WITH an
 // arrow; or a plain CLICK (no drag) → a bare numbered balloon, no arrow.
-// Press R on a selected balloon to toggle its arrow. The number auto-fills the
-// smallest unused positive integer (so deleting a middle balloon frees that
-// number for the next one); it stays manually editable.
+// Press R on a selected balloon to toggle its arrow.
+//
+// Numbering policy: auto-numbering continues from the last placed/confirmed
+// number (+1), NOT the smallest unused one. Delete (keep-gap) only frees that
+// single number so a later balloon can refill it; Shift+Delete instead
+// renumbers every remaining balloon above the deleted number down by one
+// (select.js / main.js drive both through the api below). Manually typing a
+// number that collides with another balloon is still allowed, but surfaces a
+// toast so the mistake is visible (see select.js's editText onCommit).
 
 import { sub, add, scale, norm, dist, angleOf, distToSegment, bboxOf } from '../geom.js';
 import { drawIsoArrow, arrowBase, arrowLen, measureLabel, setFont, strokePath } from '../draw.js';
@@ -19,17 +25,45 @@ function radiusFor(ctx, o) {
 // ctx-free estimate for bounds/hit-test (measureLabel needs a ctx).
 const radiusEstimate = (o) => o.style.textSize * 1.25 + (String(o.text || '').length > 2 ? o.style.textSize * 0.4 : 0);
 
-// Smallest positive integer not already used by a balloon's (pure-integer)
-// number. Deleting a balloon frees its number; non-numeric labels don't count.
+// A balloon's label only "counts" as a number when it's a bare positive
+// integer (matches the old nextNumber() rule) — non-numeric labels (e.g. a
+// part code) are ignored by every numbering operation below.
+function parseNum(txt) {
+  const t = String(txt ?? '').trim();
+  if (t === '') return null;
+  const n = Number(t);
+  return (Number.isInteger(n) && n > 0) ? n : null;
+}
+
+// Session-level auto-numbering state — deliberately NOT part of the scene/undo
+// snapshot (scene.js only snapshots the object list). `freed` holds numbers
+// released by a keep-gap delete; `lastPlaced` is the last number actually
+// committed to a balloon. After an undo/redo these can drift from the scene
+// (e.g. lastPlaced may no longer belong to any live balloon, or a freed number
+// may already be back in use) — nextNumber() tolerates that by re-checking
+// against `used` every time rather than trusting this state blindly, so the
+// worst case after undo is just a slightly different next-number guess, never
+// a duplicate.
+const freed = new Set();
+let lastPlaced = 0;
+
+// Auto-number: continue from the last placed number, refilling a freed gap
+// first if one exists and isn't already back in use.
 function nextNumber(scene) {
   const used = new Set();
   for (const o of scene.objects) {
     if (o.kind !== 'balloon') continue;
-    const txt = String(o.text ?? '').trim();
-    const n = Number(txt);
-    if (txt !== '' && Number.isInteger(n) && n > 0) used.add(n);
+    const n = parseNum(o.text);
+    if (n !== null) used.add(n);
   }
-  let n = 1;
+  let refill = null;
+  for (const n of freed) {
+    if (used.has(n)) continue;
+    if (refill === null || n < refill) refill = n;
+  }
+  if (refill !== null) return refill;
+  const base = used.has(lastPlaced) ? lastPlaced : Math.max(0, ...used);
+  let n = base + 1;
   while (used.has(n)) n++;
   return n;
 }
@@ -98,6 +132,11 @@ export const type = {
     if (o.target) o.target = { x: o.target.x + dx, y: o.target.y + dy };
   },
   editText(o) { return { get: () => String(o.text ?? ''), set: (t) => { o.text = t; }, pos: () => o.center }; },
+  // The centre handle sits exactly where a user double-clicks to renumber —
+  // let it fall through to editText (same rationale as fcf.js) instead of
+  // being swallowed as a handle double-click. The target handle keeps the
+  // default no-edit behaviour.
+  doubleClickHandle(o, id) { return id !== 'center'; },
   // R key in select mode: add/remove the leader arrow.
   toggleArrow(o) {
     o.arrow = !o.arrow;
@@ -129,11 +168,22 @@ export const tool = {
     reset();
     const num = String(nextNumber(env.scene));
     const base = { kind: 'balloon', style: style.snapshot(false), center, target, arrow };
+    // Shared by onCommit/onCancel: commit the balloon, then record its final
+    // number for the next auto-number and flag a manual duplicate (the check
+    // must run AFTER addObject so the new balloon is in scene.objects too).
+    const finalize = (text) => {
+      const obj = env.addObject({ ...base, text });
+      const n = api.parseNumber(text);
+      if (n === null) return;
+      api.noteCommitted(n);
+      const dup = env.scene.objects.some((o) => o.kind === 'balloon' && o.id !== obj.id && api.parseNumber(o.text) === n);
+      if (dup) env.toast?.(`球標編號 ${n} 重複`, true, 3000);
+    };
     env.beginTextInput({
       worldPos: { ...center }, fontSize: base.style.textSize, color: base.style.color,
       multiline: false, initial: num, caret: 'end',
-      onCommit: (text) => env.addObject({ ...base, text: text.trim() || num }),
-      onCancel: () => env.addObject({ ...base, text: num }),
+      onCommit: (text) => finalize(text.trim() || num),
+      onCancel: () => finalize(num),
     });
   },
   onKeyDown(ev) { if (ev.key === 'Escape' && st) { reset(); return true; } return false; },
@@ -144,4 +194,39 @@ export const tool = {
   },
 };
 
-export default { id: 'balloon', hotkey: 'b', icon: 'ic-balloon', label: '球標', group: 3, isDimension: false, tool, type };
+// Exposed to main.js (delete/paste flows) and select.js (manual-edit flow) so
+// they never have to re-implement the numbering rules above.
+export const api = {
+  next: (scene) => nextNumber(scene),
+  parseNumber: (txt) => parseNum(txt),
+  // Call once a balloon's number is actually committed (placed, confirmed
+  // edit, or pasted) so the next auto-number continues from it.
+  noteCommitted(n) {
+    if (!Number.isInteger(n) || n <= 0) return;
+    lastPlaced = n;
+    freed.delete(n);
+  },
+  // Keep-gap delete: numbers become refillable but nothing else renumbers.
+  noteDeleted(nums) {
+    for (const n of nums) if (Number.isInteger(n) && n > 0) freed.add(n);
+  },
+  // Shift+Delete: close the gap(s) by shifting every surviving balloon whose
+  // number is above a deleted one down by the count of deleted numbers below
+  // it. Deliberately does NOT add the deleted numbers to `freed` — they're
+  // consumed by the renumbering, not left as a gap to refill later.
+  renumberAfterDelete(scene, deletedNums) {
+    const dels = [...deletedNums].filter((n) => Number.isInteger(n) && n > 0);
+    if (!dels.length) return;
+    for (const o of scene.objects) {
+      if (o.kind !== 'balloon') continue;
+      const n = parseNum(o.text);
+      if (n === null) continue;
+      const shift = dels.filter((d) => d < n).length;
+      if (shift) o.text = String(n - shift);
+    }
+    const shiftLast = dels.filter((d) => d < lastPlaced).length;
+    if (shiftLast) lastPlaced -= shiftLast;
+  },
+};
+
+export default { id: 'balloon', hotkey: 'b', icon: 'ic-balloon', label: '球標', group: 3, isDimension: false, tool, type, api };

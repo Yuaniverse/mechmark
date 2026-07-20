@@ -54,13 +54,22 @@ src/
     text.js      — Free text
     pen.js       — Freehand pen
     highlighter.js — Highlighter (separate color/width from main style)
-    balloon.js   — Part number balloon (Phase 2 item)
+    balloon.js   — Part number balloon (Phase 2 item). Auto-numbering continues from the
+                   last placed number (+1), not the smallest unused one; plain Delete keeps
+                   the gap (refilled later), Shift+Delete renumbers everything above it down.
+                   Exposes an `api` (next/parseNumber/noteCommitted/noteDeleted/
+                   renumberAfterDelete) that main.js (delete/paste) and select.js (manual
+                   renumber) call into rather than reimplementing the numbering rules.
 
 electron/
   main.js        — Electron main process: app:// protocol, BrowserWindow, system tray, global hotkey, settings
   preload.cjs    — Exposes mechmarkHost bridge (IPC, isElectron flag, capture callbacks)
   capture.js     — Screenshot capture overlay (Phase 3: separate overlay window + desktopCapturer)
-  overlay.html/js/overlay-preload.cjs — Fullscreen dim + drag-select overlay for capture
+  overlay.html/js/overlay-preload.cjs — Fullscreen dim + drag-select overlay for capture.
+                     System cursor is hidden (`cursor: none`); full-screen crosshair guide
+                     lines (#cx-h/#cx-v) follow the mouse instead, for lining up the selection
+                     with drawing edges. Hidden during long-screenshot/scroll-capture mode,
+                     where the real cursor is restored.
   scroll-stitch.js — Long-screenshot stitching engine: stable-frame gate (ingest()), row-signature
                      matching, pending-chain, whole-image relocalization, hole-healing for cursor
                      occlusion, cursor-halo match immunity. Non-module script, exposes window.ScrollStitcher.
@@ -85,6 +94,9 @@ dev/
   tool,           // creation state machine (onPointerDown/Move/Up, onKeyDown, drawPreview, reset)
   type,           // existing-object behaviour (draw, hitTest, handles, moveHandle, translate, editText, …)
   kinds?,         // extra object kinds this type handler serves
+  api?,           // optional plain object of tool-specific logic other modules call into
+                  // instead of reimplementing it (e.g. balloon.js's numbering rules, used by
+                  // main.js and select.js); looked up via MODULES.find(m => m.id === '…')?.api
 }
 ```
 
@@ -101,6 +113,7 @@ dev/
 - `selection` — { ids, list, has, set, add, clear }
 - `hitTest(world, opts)` — top-most object under a world point
 - `typeFor(kind)` — look up a type handler by kind string
+- `toast(msg, bad, dur)` — off-canvas feedback (e.g. a manual balloon-number collision); routed through the ui hook so tools never touch the DOM directly
 
 **Object shape**: `{ id, kind, style: {lineWidth, textSize, color, lineStyle, fillColor, fillAlpha}, ...geometry }`
 
@@ -111,6 +124,8 @@ All drawing is in **world space**. `App._render()` installs `transform = dpr * z
 ### Undo/redo
 
 `scene.commit()` must be called **before** any mutation. It pushes a JSON snapshot of the whole object list. `scene.undo()` pops the last snapshot and restores. The undo stack is capped at 200.
+
+`App.deleteSelection(afterRemove?)` takes an optional callback invoked with the removed objects, after `scene.remove()` but under the same commit — use this to fold a related mutation (e.g. balloon renumbering on Shift+Delete) into the same undo step as the delete, rather than issuing a second `scene.commit()`.
 
 ### Two-stage small-dimension degrade (FR-DIM-SMALL)
 

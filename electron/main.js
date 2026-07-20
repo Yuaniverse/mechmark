@@ -1,7 +1,7 @@
 // ===== MechMark Electron shell (Phase 2) =====
 // Wraps the Phase-1 web canvas in a desktop window, serving the unchanged
 // ES-module engine over a custom privileged "app://" scheme (NOT file://).
-import { app, BrowserWindow, protocol, globalShortcut, ipcMain, net, Tray, Menu, nativeImage } from 'electron';
+import { app, BrowserWindow, protocol, globalShortcut, ipcMain, net, Tray, Menu, nativeImage, clipboard } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join, normalize, sep } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
@@ -512,6 +512,28 @@ app.whenReady().then(() => {
       return await ocr.recognizePng(buf);
     } catch (err) {
       return { ok: false, error: (err && err.message) || String(err) };
+    }
+  });
+
+  // OS clipboard image fallback (paste from apps that don't expose image/*
+  // through Chromium's clipboardData.items, e.g. PowerPoint — it registers an
+  // EMF/Office-proprietary format plus a "PNG" format that Chromium doesn't
+  // surface as image/* on the DOM paste event). Tries the standard image
+  // clipboard slot first, then the raw 'PNG' format Office writes; returns
+  // null (never throws) when neither is present so the renderer can fall back
+  // to its own logic (e.g. the internal object clipboard).
+  ipcMain.handle('clipboard:read-image', () => {
+    try {
+      const img = clipboard.readImage();
+      if (img && !img.isEmpty()) return img.toPNG();
+      if (clipboard.availableFormats().includes('PNG')) {
+        const buf = clipboard.readBuffer('PNG');
+        if (buf && buf.length) return buf;
+      }
+      return null;
+    } catch (err) {
+      console.error('[mechmark] clipboard:read-image failed:', err);
+      return null;
     }
   });
 

@@ -43,4 +43,15 @@ contextBridge.exposeInMainWorld('mechmarkHost', {
   ocrRecognize(pngDataUrl) {
     return ipcRenderer.invoke('mechmark:ocr', pngDataUrl);
   },
+  // OS clipboard image fallback (main.js's 'clipboard:read-image' handler).
+  // Resolves with the PNG bytes as a Uint8Array (Node's Buffer, a Uint8Array
+  // subclass, crosses the structured-clone IPC boundary as a plain
+  // Uint8Array — there's no Node Buffer global in the renderer), or null when
+  // the OS clipboard has no readable image — used when the renderer's own
+  // e.clipboardData.items has no image/* entry (e.g. pasting from PowerPoint,
+  // whose EMF + registered "PNG" formats Chromium doesn't surface as image/*
+  // on the DOM paste event).
+  readClipboardImage() {
+    return ipcRenderer.invoke('clipboard:read-image');
+  },
 });
