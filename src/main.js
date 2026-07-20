@@ -23,9 +23,9 @@ async function loadOptional(paths) {
 
 await loadOptional([
   './tools/angle.js', './tools/radius.js', './tools/diameter.js', './tools/leader.js',
-  './tools/fcf.js', './tools/datum.js',
-  './tools/line.js', './tools/arrow.js', './tools/rect.js', './tools/ellipse.js', './tools/text.js',
-  './tools/pen.js', './tools/highlighter.js', './tools/balloon.js', './tools/crop.js', './tools/bgremove.js',
+  './tools/fcf.js', './tools/datum.js', './tools/baseline.js',
+  './tools/line.js', './tools/arrow.js', './tools/rect.js', './tools/ellipse.js', './tools/revcloud.js', './tools/text.js',
+  './tools/pen.js', './tools/highlighter.js', './tools/balloon.js', './tools/crop.js', './tools/breakline.js', './tools/bgremove.js',
   './tools/ocrtext.js',
 ]);
 for (const m of MODULES) register(m);
@@ -71,7 +71,9 @@ const ui = {
   onToolChange: (id) => {
     document.querySelectorAll('.tool-btn[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === id));
     syncCombosForTool(id); // reflect the active tool on the combo (flyout) buttons
-    if (!app.selection.size) reflectStyleBar(null); // width display is tool-contextual
+    // Always reflect: selection can survive a tool switch (setTool doesn't clear
+    // it), and the style bar's group visibility is tool-contextual either way.
+    reflectStyleBar(selectedObj());
     updateStatusHint(id);
     const bp = document.getElementById('bg-panel');
     if (bp) bp.hidden = id !== 'bgremove';
@@ -100,20 +102,30 @@ ocrApi?.init({ app, scene, toast });
 const rail = document.getElementById('rail');
 
 const linearTool = () => tools.get('linear').tool;
+const breakTool = () => tools.get('breakline')?.tool;
 function toolFace(id) {
   const t = tools.get(id);
   return t ? { key: id, toolId: id, icon: t.icon, label: t.label, hotkey: t.hotkey, act: () => app.setTool(id) } : null;
 }
 const COMBOS = [
   { id: 'linear', faces: [
-    { key: 'linear', toolId: 'linear', icon: 'ic-linear', label: '線性標尺', hotkey: 'd', act: () => { linearTool().chain = false; app.setTool('linear'); } },
-    { key: 'chain', toolId: 'linear', icon: 'ic-chain', label: '連續標尺', act: () => { linearTool().chain = true; app.setTool('linear'); } },
+    { key: 'linear', toolId: 'linear', icon: 'ic-linear', label: '線性標尺', hotkey: 'd', act: () => { linearTool().mode = 'single'; app.setTool('linear'); } },
+    { key: 'chain', toolId: 'linear', icon: 'ic-chain', label: '連續標尺', act: () => { linearTool().mode = 'chain'; app.setTool('linear'); } },
+    { key: 'baseline', toolId: 'baseline', icon: 'ic-baseline', label: '基準標尺', act: () => app.setTool('baseline') },
   ] },
   { id: 'arrow', faces: [ // the arrow tool, with its single/double head preset picked from the flyout
     { key: 'both', toolId: 'arrow', icon: 'ic-arrow-both', label: '雙箭頭', hotkey: 'a', act: () => { applyStyle('arrowEnds', 'both'); app.setTool('arrow'); } },
     { key: 'one', toolId: 'arrow', icon: 'ic-arrow', label: '單箭頭', hotkey: 'a', act: () => { applyStyle('arrowEnds', 'one'); app.setTool('arrow'); } },
   ] },
   { id: 'circle', faces: [toolFace('radius'), toolFace('diameter')].filter(Boolean) },
+  { id: 'rect', faces: [toolFace('rect'), toolFace('revcloud')].filter(Boolean) },
+  { id: 'crop', faces: [
+    toolFace('crop'),
+    // Zigzag/wavy is picked from the top style bar (#breakMode), not the
+    // flyout — this face just switches to the tool and leaves tool.mode as
+    // whatever it was last set to.
+    tools.get('breakline') && { key: 'breakline', toolId: 'breakline', icon: 'ic-breakline', label: '折斷縮短', act: () => app.setTool('breakline') },
+  ].filter(Boolean) },
   { id: 'gdt', faces: [toolFace('fcf'), toolFace('datum')].filter(Boolean) },
   { id: 'annot', faces: [toolFace('text'), toolFace('leader')].filter(Boolean) },
 ];
@@ -228,8 +240,17 @@ function syncCombosForTool(id) {
     btn.classList.toggle('active', owns);
     if (!owns) continue;
     let face = c.faces.find((f) => f.toolId === id);
-    if (c.id === 'linear') face = c.faces.find((f) => f.key === (linearTool().chain ? 'chain' : 'linear'));
+    // Only override from the linear tool's own mode when linear itself is the
+    // active tool — baseline is now a separate toolId with its own face
+    // (found by the .find above already); overriding it here would clobber
+    // that with whatever single/chain mode linear was last left in.
+    if (c.id === 'linear' && id === 'linear') {
+      const mode = linearTool().mode;
+      face = c.faces.find((f) => f.key === (mode === 'single' ? 'linear' : mode));
+    }
     else if (c.id === 'arrow') face = c.faces.find((f) => f.key === (style.current.arrowEnds === 'both' ? 'both' : 'one'));
+    // crop combo now has a single 折斷縮短 face (zigzag/wavy lives on the top
+    // style bar's #breakMode instead) — the generic .find above already picks it.
     if (face && comboState[c.id] !== face.key) { comboState[c.id] = face.key; renderComboFace(c); }
   }
 }
@@ -268,7 +289,60 @@ function highlighterContext(sel) {
   return tools.get(app.activeToolId)?.id === 'highlighter';
 }
 
+// Which style-bar groups are relevant for a given active tool (FR: contextual
+// style bar). Declarative so the show/hide table lives in one place instead of
+// scattered conditionals; keys are the group element ids in index.html.
+const BAR_GROUPS = {
+  'grp-lineWidth': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'fcf', 'datum', 'leader', 'line', 'arrow', 'rect', 'revcloud', 'ellipse', 'pen', 'highlighter', 'balloon', 'breakline']),
+  'grp-textSize': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'leader', 'text', 'balloon', 'datum', 'fcf', 'ocrtext']),
+  'swatches': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'fcf', 'datum', 'leader', 'line', 'arrow', 'rect', 'revcloud', 'ellipse', 'pen', 'highlighter', 'balloon', 'breakline', 'text', 'ocrtext']),
+  'lineStyle': new Set(['select', 'line', 'arrow', 'rect', 'ellipse', 'pen', 'revcloud', 'baseline']),
+  'fills': new Set(['select', 'rect', 'ellipse', 'revcloud']),
+  'specials': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'leader', 'text', 'balloon', 'datum', 'fcf', 'ocrtext']),
+};
+// Hide/show each group's element for the active tool. dimArrowEnds/breakMode
+// are NOT covered here — they keep their own existing show/hide logic further
+// down in reflectStyleBar.
+function reflectBarGroups() {
+  const toolId = app.activeToolId;
+  for (const [elId, toolSet] of Object.entries(BAR_GROUPS)) {
+    const el = document.getElementById(elId);
+    if (el) el.style.display = toolSet.has(toolId) ? '' : 'none';
+  }
+}
+// Close up any now-orphaned .sb-div separators so the scroll strip never shows
+// a doubled or dangling divider. Must run after ALL group visibility (incl.
+// dimArrowEnds/breakMode) for this reflect pass has settled.
+function reflectBarDividers() {
+  const scroll = document.querySelector('.sb-scroll');
+  if (!scroll) return;
+  const kids = [...scroll.children];
+  let sinceLastVisible = false; // any visible non-divider seen since the last divider
+  for (const kid of kids) {
+    if (kid.classList.contains('sb-div')) {
+      kid.style.display = sinceLastVisible ? '' : 'none';
+      sinceLastVisible = false;
+    } else if (kid.style.display !== 'none') {
+      sinceLastVisible = true;
+    }
+  }
+  // trailing divider (nothing visible after it) also has no visible group before
+  // the *next* divider, but the loop above only looks backward — sweep once more
+  // from the end to hide dividers with nothing visible ahead of them either.
+  let aheadVisible = false;
+  for (let i = kids.length - 1; i >= 0; i--) {
+    const kid = kids[i];
+    if (kid.classList.contains('sb-div')) {
+      if (!aheadVisible) kid.style.display = 'none';
+      aheadVisible = false;
+    } else if (kid.style.display !== 'none') {
+      aheadVisible = true;
+    }
+  }
+}
+
 function reflectStyleBar(sel) {
+  reflectBarGroups();
   const s = sel ? sel.style : style.current;
   document.getElementById('val-lineWidth').textContent = contextWidthValue(sel);
   document.getElementById('val-textSize').textContent = (sel ? s.textSize : style.current.textSize);
@@ -279,7 +353,7 @@ function reflectStyleBar(sel) {
   });
   document.querySelectorAll('#lineStyle .seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === s.lineStyle));
   updateArrowFace(); // 單/雙箭頭 lives on the arrow rail combo now, not the style bar
-  const isLinearCtx = app.activeToolId === 'linear' ||
+  const isLinearCtx = app.activeToolId === 'linear' || app.activeToolId === 'baseline' ||
     [...app.selection].some((id) => scene.byId(id)?.kind === 'linear');
   const dimEndsEl = document.getElementById('dimArrowEnds');
   dimEndsEl.style.display = isLinearCtx ? '' : 'none';
@@ -289,11 +363,33 @@ function reflectStyleBar(sel) {
       c.classList.toggle('active', c.dataset.dimarrowends === dimEndsVal)
     );
   }
+  const isArrowCtx = app.activeToolId === 'arrow' ||
+    [...app.selection].some((id) => scene.byId(id)?.kind === 'arrow');
+  const arrowHeadEl = document.getElementById('arrowHead');
+  arrowHeadEl.style.display = isArrowCtx ? '' : 'none';
+  if (isArrowCtx) {
+    const arrowHeadVal = s.arrowHead || 'arrow';
+    arrowHeadEl.querySelectorAll('.seg-cell').forEach((c) =>
+      c.classList.toggle('active', c.dataset.arrowhead === arrowHeadVal)
+    );
+  }
+  // Break-line cut style (鋸齒/波浪) is tool state (tool.mode), not a style
+  // prop — mirrors dimEndsEl's show/hide but reads breakTool().mode directly.
+  const isBreaklineCtx = app.activeToolId === 'breakline';
+  const breakModeEl = document.getElementById('breakMode');
+  breakModeEl.style.display = isBreaklineCtx ? '' : 'none';
+  if (isBreaklineCtx) {
+    const breakModeVal = breakTool()?.mode || 'zigzag';
+    breakModeEl.querySelectorAll('.seg-cell').forEach((c) =>
+      c.classList.toggle('active', c.dataset.breakmode === breakModeVal)
+    );
+  }
   const curFill = (sel ? s.fillColor : style.current.fillColor) || 'none';
   document.querySelectorAll('.fillswatch').forEach((sw) => {
     const v = sw.dataset.fill;
     sw.classList.toggle('active', v === 'none' ? curFill === 'none' : v.toLowerCase() === String(curFill).toLowerCase());
   });
+  reflectBarDividers(); // run last: dimArrowEnds/breakMode visibility above must be final first
 }
 
 // apply a style key to current + any selection (FR-STYLE-2/3)
@@ -430,6 +526,17 @@ document.getElementById('dimArrowEnds').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
   applyStyle('dimArrowEnds', c.dataset.dimarrowends);
 });
+document.getElementById('arrowHead').addEventListener('click', (e) => {
+  const c = e.target.closest('.seg-cell'); if (!c) return;
+  applyStyle('arrowHead', c.dataset.arrowhead);
+});
+document.getElementById('breakMode').addEventListener('click', (e) => {
+  const c = e.target.closest('.seg-cell'); if (!c || !breakTool()) return;
+  // Tool state (like linear's chain mode), not a style prop — set it directly
+  // and toggle the active class ourselves instead of routing through applyStyle.
+  breakTool().mode = c.dataset.breakmode;
+  document.querySelectorAll('#breakMode .seg-cell').forEach((cell) => cell.classList.toggle('active', cell === c));
+});
 document.getElementById('fills').addEventListener('click', (e) => {
   const sw = e.target.closest('.fillswatch'); if (!sw) return;
   applyStyle('fillColor', sw.dataset.fill === 'none' ? null : sw.dataset.fill);
@@ -531,9 +638,11 @@ const DEFAULT_HINT = '按住 Shift：暫時切換正交鎖定（開↔關）';
 const TOOL_HINTS = {
   select: '點擊選取、拖曳移動；Delete 刪除、Shift+Delete 刪除並遞補球標編號、Ctrl+D 複製',
   crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
+  breakline: '拖曳掃過要移除的帶狀區域（上方可切換鋸齒/波浪，Tab 切換水平/垂直）→ 放開即折斷縮短；Esc 取消，Ctrl+Z 復原',
   bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消',
   ocrtext: '拖曳選取辨識出的文字（雙擊選整行）→ Ctrl+C 複製純文字；Esc 清除選取',
   linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置（Tab 切換水平/垂直）→ 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
+  baseline: '點基準邊兩端 → 每點一個目標點就產生一層標註並輸入數值（Tab 換堆疊側）→ Esc 結束',
   angle: '依序點兩條邊共 4 點 → 移動設定圓弧半徑 → 點擊鎖定 → 輸入角度',
   radius: '點圓周上 3 點定圓 → 輸入半徑',
   diameter: '點圓周上 3 點定圓 → 輸入直徑',
@@ -600,8 +709,9 @@ function renderHelpPanel() {
     helpRow('正交鎖定 開／關', 'F8'),
     helpRow('暫時反轉正交鎖定', '按住 Shift'),
     helpRow('翻轉箭頭方向（選取模式，有選取時）', 'R'),
+    helpRow('微調選取物件 1px／Shift+方向鍵 10px', '方向鍵'),
     helpRow('切換標註箭頭單／雙向', 'E'),
-    helpRow('線性標尺：切換水平/垂直方向', 'Tab'),
+    helpRow('線性標尺／折斷縮短：切換水平/垂直方向；基準標尺：翻轉堆疊側', 'Tab'),
     helpRow('取消目前操作 / 關閉本面板', 'Esc'),
   ].join('');
 
@@ -725,11 +835,20 @@ function pasteClipboard() {
   const off = 16 * pasteCount; // each successive paste steps further (world px)
   scene.commit();
   const ids = [];
+  // Remap groupId (baseline runs — see tools/baseline.js) so a pasted copy
+  // forms its own group instead of merging into the original's: one shared
+  // old->new map per paste call, so every object from the same source group
+  // lands on the same new tag.
+  const groupMap = new Map();
   for (const src of objClipboard) {
     const o = JSON.parse(JSON.stringify(src));
     delete o.id;          // scene.add() assigns a fresh id
     delete o._labelPos;   // transient render cache — recomputed on draw
     delete o._frameBox;   // transient render cache — recomputed on draw
+    if (o.groupId) {
+      if (!groupMap.has(o.groupId)) groupMap.set(o.groupId, `${o.groupId}_p${pasteCount}`);
+      o.groupId = groupMap.get(o.groupId);
+    }
     app.env.typeFor(o.kind)?.translate?.(o, off, off);
     // A pasted/duplicated balloon must NOT keep its original number (that's an
     // instant duplicate) — give it a fresh one, and note it committed right
@@ -751,7 +870,24 @@ function pasteClipboard() {
 // ===== Keyboard (global) =====
 const hotkeys = new Map();
 for (const t of toolList()) if (t.hotkey) hotkeys.set(t.hotkey, t.id);
+
+// Arrow-key nudge (select mode only): moves the selection by 1 world px, or
+// 10 with Shift. A held-down arrow repeats keydown many times per second, so
+// we must NOT scene.commit() on every one of those — that would blow through
+// the 200-entry undo cap in a couple of seconds. Instead the first nudge of a
+// "burst" commits once and sets `nudgeBurst`; it's cleared (so the next nudge
+// starts a fresh undo snapshot) on: releasing an arrow key, any pointerdown,
+// or any other non-modifier keydown. Modifier-only keydowns (Shift/Ctrl/Alt/
+// Meta) must NOT clear it, else toggling Shift mid-burst (to switch the 1px/
+// 10px step) would incorrectly split the burst into extra undo entries.
+const ARROW_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
+let nudgeBurst = false;
+document.addEventListener('pointerdown', () => { nudgeBurst = false; }, true);
+document.addEventListener('keyup', (e) => { if (ARROW_KEYS.has(e.key)) nudgeBurst = false; });
+
 document.addEventListener('keydown', (e) => {
+  if (!ARROW_KEYS.has(e.key) && !MODIFIER_KEYS.has(e.key)) nudgeBurst = false;
   // The help overlay owns the keyboard while open: Esc/F1 close it, everything
   // else (tool hotkeys, Ctrl+Z, etc.) is swallowed so it can't act "through" the
   // panel on whatever was selected/active underneath.
@@ -821,6 +957,21 @@ document.addEventListener('keydown', (e) => {
     });
     return;
   }
+  // Arrow-key nudge (select mode, non-empty selection, no Ctrl/Meta so a future
+  // Ctrl+Arrow shortcut isn't shadowed). See `nudgeBurst` above for undo merging.
+  if (ARROW_KEYS.has(e.key) && app.activeToolId === 'select' && app.selection.size && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+    const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+    if (!nudgeBurst) { scene.commit(); nudgeBurst = true; }
+    for (const id of app.selection) {
+      const o = scene.byId(id);
+      if (o) app.env.typeFor(o.kind)?.translate?.(o, dx, dy);
+    }
+    app.requestRender();
+    return;
+  }
   if (app.onKeyDown(e)) return; // active tool consumed (Esc etc.)
   const k = e.key.toLowerCase();
   // R flips the selected object's arrows in select mode (FR-MARK-1): dimensions
@@ -839,7 +990,7 @@ document.addEventListener('keydown', (e) => {
   if (k === 'e' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const selLinear = app.activeToolId === 'select' &&
       [...app.selection].map((id) => scene.byId(id)).find((o) => o?.kind === 'linear');
-    if (selLinear || app.activeToolId === 'linear' || app.activeToolId === 'chain') {
+    if (selLinear || app.activeToolId === 'linear' || app.activeToolId === 'baseline') {
       const cur = (selLinear ? selLinear.style.dimArrowEnds : style.current.dimArrowEnds) || 'both';
       applyStyle('dimArrowEnds', cur === 'both' ? 'one' : 'both');
       return;

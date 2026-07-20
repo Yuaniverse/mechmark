@@ -14,6 +14,7 @@ export const current = {
   color: '#E5342B',  // stroke / line / border colour
   lineStyle: 'solid', // 'solid' | 'dashed'
   arrowEnds: 'one',   // 'one' | 'both' — arrow tool only
+  arrowHead: 'arrow', // 'arrow' | 'dot' — arrow tool head style
   dimArrowEnds: 'both', // 'both' | 'one' — linear dimension arrowheads
   fillColor: null,    // shape fill: null = no fill (rect/ellipse only)
   fillAlpha: 1,       // fill opacity — opaque by default (PowerPoint-like)
@@ -59,6 +60,7 @@ export function snapshot(isDimension = false) {
     color: current.color,
     lineStyle: current.lineStyle,
     arrowEnds: current.arrowEnds,
+    arrowHead: current.arrowHead,
     dimArrowEnds: current.dimArrowEnds,
     fillColor: current.fillColor,
     fillAlpha: current.fillAlpha,

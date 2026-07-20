@@ -170,6 +170,7 @@ let permanentlyFailed = false; // set after a SECOND unexpected exit in a row
 // wheel event, matching Microsoft's current guidance for synthetic input.
 const CSHARP_SOURCE = `
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -370,6 +371,7 @@ public class MMWheelHelper {
       throw new Exception("PostMessage(WM_MOUSEWHEEL) failed for hwnd=" + hwnd + ", Win32 error=" + err);
     }
   }
+
 }
 `;
 

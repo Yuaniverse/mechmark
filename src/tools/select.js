@@ -11,6 +11,16 @@ let drag = null;     // { kind:'move'|'handle'|'marquee', ... }
 let last = null;     // last world point
 const reset = () => { drag = null; last = null; };
 
+// Objects tagged with the same `groupId` (e.g. a baseline run's edge + its
+// stacked dimension segments — see tools/baseline.js) act as one unit for
+// selection: clicking any member selects the whole group. `groupId` is a
+// plain string tag, never an object reference (per baseline.js's red line),
+// so this is just a scene scan, not a graph walk.
+function groupIds(env, obj) {
+  if (!obj.groupId) return [obj.id];
+  return env.scene.objects.filter((o) => o.groupId === obj.groupId).map((o) => o.id);
+}
+
 // Combined bounding box of the selection, in CURRENT (pre-this-step) world
 // coords — used as the mover for translate-snap.
 function selectionBounds(ids, env) {
@@ -38,7 +48,14 @@ export const tool = {
       // first click — that's the lift / pull-out gesture.
       const direct = env.selection.has(hit.obj.id) || hit.id === 'mid' || hit.id === 'label';
       if (direct) {
-        if (!env.selection.has(hit.obj.id)) env.selection.set([hit.obj.id]);
+        if (!env.selection.has(hit.obj.id)) {
+          // The dimension-line ('mid') and number ('label') handles are the
+          // "lift" gesture and fire on the very first click — group them too,
+          // so grabbing any one segment's line/number of a baseline run picks
+          // the whole run, same as a plain body click does below.
+          const grouped = (hit.id === 'mid' || hit.id === 'label') && hit.obj.groupId && !ev.altKey;
+          env.selection.set(grouped ? groupIds(env, hit.obj) : [hit.obj.id]);
+        }
         drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false };
         return;
       }
@@ -53,7 +70,10 @@ export const tool = {
         }
         env.selection.add(hit.obj.id);
       } else if (!env.selection.has(hit.obj.id)) {
-        env.selection.set([hit.obj.id]);
+        // Plain click on a grouped object (baseline edge or one of its
+        // segments) selects the whole group; Alt+click selects just this one.
+        const grouped = hit.obj.groupId && !ev.altKey;
+        env.selection.set(grouped ? groupIds(env, hit.obj) : [hit.obj.id]);
       }
       drag = { kind: 'move', committed: false };
       return;

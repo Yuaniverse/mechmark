@@ -126,6 +126,10 @@
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
       user-select: none;
       -webkit-user-select: none;
+      cursor: default; /* explicit: the panel background itself (not a
+        button) is only ever shown during scroll-capturing, which already
+        restores a visible cursor (see body.scroll-capturing below) — stated
+        here too so it doesn't silently depend on that inheritance chain. */
       z-index: 20;
     }
     #scroll-toolbar #st-height {

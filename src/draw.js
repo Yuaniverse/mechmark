@@ -18,6 +18,17 @@ export function arrowLen(lineWidth) {
   return 9 + lineWidth * 2.5;
 }
 
+// Layer spacing for stacked dimensions (ISO 129 baseline/parallel
+// dimensioning): each successive dimension line steps outward by enough
+// perpendicular clearance to keep its number clear of the previous line.
+// Mirrors drawLabel's own lineH (fontSize*1.25) plus one extra GAP-sized
+// (4px) margin so consecutive levels never crowd each other regardless of
+// textSize. Callers pass their own fontSize — this module stays free of any
+// dependency on style.js (draw.js only depends on geom.js).
+export function dimStackStep(fontSize) {
+  return fontSize * 1.25 + 8;
+}
+
 export function setFont(ctx, fontSize) {
   ctx.font = `${fontSize}px ${FONT}`;
 }
@@ -44,6 +55,16 @@ export function drawIsoArrow(ctx, tip, angle, size, color) {
   ctx.fillStyle = color;
   ctx.fill();
   ctx.restore();
+}
+
+// Solid dot arrowhead — alternate arrow-tool head style. `size` is the same
+// arrowLen(lineWidth) used for the ISO arrow so the two styles read as
+// visually comparable weight.
+export function drawDotHead(ctx, center, size, color) {
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, size * 0.32, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
 }
 
 // The base (back centre) of an arrowhead whose tip is at `tip` and which points

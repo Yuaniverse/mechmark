@@ -12,7 +12,7 @@ import { drawDimensionLine, drawExtensionLine, measureLabel, arrowLen } from '..
 import * as style from '../style.js';
 
 const GAP = 4, OVER = 7;
-const SNAP = 5; // magnetic snap threshold, in screen px (see type.snapHandle)
+const SNAP = 3; // magnetic snap threshold, in screen px (see type.snapHandle)
 
 // Resolve the two endpoints that sit ON the dimension line.
 function ends(o) {
@@ -205,9 +205,14 @@ export const type = {
 // ---- creation state machine ----
 let st = null;
 const reset = () => { st = null; };
-// Continue from a finished segment: next dimension starts at prevB, sharing the
-// axis & dimension-line level → chain dimensioning (#4). Set when tool.chain.
-const seedChain = (prevB, obj) => { st = { stage: 'chain', a: { ...prevB }, axis: obj.axis, level: obj.level }; };
+
+// Continue from a finished segment in chain mode (#4): next dimension starts
+// at prevB, sharing axis & level. (Baseline/parallel dimensioning — stepping
+// outward from a shared origin — now lives entirely in tools/baseline.js as
+// its own tool; it no longer shares this state machine.)
+const seedChain = (obj) => {
+  st = { stage: 'chain', a: { ...obj.b }, axis: obj.axis, level: obj.level };
+};
 
 function openInput(env, obj, onDone) {
   const { A, B } = ends(obj);
@@ -220,14 +225,14 @@ function openInput(env, obj, onDone) {
 
 export const tool = {
   reset,
-  chain: false, // continuous-dimension mode (toggled from the status bar)
+  mode: 'single', // 'single' | 'chain' — picked from the linear combo's flyout ('基準標尺' is the separate baseline.js tool)
   onPointerDown(p, env) {
     if (!st) { st = { stage: 1, a: { ...p } }; return; }
     if (st.stage === 'chain') {
       st.b = { ...p };
       const obj = makeObj(st);
       st.stage = 3;
-      openInput(env, obj, () => seedChain(obj.b, obj)); // keep chaining until Esc
+      openInput(env, obj, () => seedChain(obj)); // keep chaining/stepping until Esc
       return;
     }
     if (st.stage === 1) {
@@ -242,7 +247,7 @@ export const tool = {
       st.level = levelFrom(st.a, st.b, st.axis, p);
       const obj = makeObj(st); // lock → open inline number input (FR-DIM-1)
       st.stage = 3;
-      openInput(env, obj, () => { tool.chain ? seedChain(obj.b, obj) : reset(); });
+      openInput(env, obj, () => { tool.mode !== 'single' ? seedChain(obj) : reset(); });
     }
   },
   onPointerMove(p, env) {

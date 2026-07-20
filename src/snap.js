@@ -7,7 +7,7 @@
 // for skipping this when Alt is held (see linear.js's snapHandle for the
 // established convention).
 
-export const SNAP_TOL = 5; // screen px
+export const SNAP_TOL = 3; // screen px
 
 // Every object's bounds() contributes 2 lines per axis: near edge, far edge.
 function collectTargets(env, excludeIds) {

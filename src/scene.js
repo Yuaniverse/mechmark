@@ -5,6 +5,19 @@
 let _id = 1;
 export const nextId = () => `o${_id++}`;
 
+// Advance the id counter so ids allocated after a restored scene never
+// collide with ids that came in with it (e.g. loading a re-editable PNG).
+// Ids follow the `o<number>` pattern from nextId() above; any other id
+// shape (e.g. baseline's `groupId` strings) is simply ignored.
+export function ensureIdCounterAbove(objects) {
+  let max = 0;
+  for (const o of objects || []) {
+    const m = /^o(\d+)$/.exec(o?.id || '');
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  if (max >= _id) _id = max + 1;
+}
+
 export class Scene {
   constructor() {
     this.objects = [];
@@ -78,6 +91,15 @@ export class Scene {
     this.baseImage = img;
     this.imageSize = { w, h };
     this.imageHasAlpha = hasAlpha;
+    this._emit();
+  }
+
+  // Replace the whole object list wholesale (e.g. restoring a saved scene
+  // from a re-editable PNG) and notify listeners. Deliberately does not touch
+  // the undo/redo stacks — this mirrors setImage()/loadImageInto's existing
+  // behaviour where loading new content isn't itself an undoable step.
+  setObjects(objects) {
+    this.objects = objects;
     this._emit();
   }
 }
