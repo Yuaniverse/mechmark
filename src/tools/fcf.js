@@ -135,12 +135,19 @@ export const type = {
   // beginEdit (below) instead of being swallowed as a no-op handle double-click.
   doubleClickHandle(o, id) { return id !== 'frame'; },
   beginEdit(o, env) {
-    env.scene.commit();
     const box = frameBox(o);
+    const initial = JSON.parse(JSON.stringify(o.frame));
     env.beginFcfEditor({
       worldPos: { x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 },
-      frame: JSON.parse(JSON.stringify(o.frame)),
-      onCommit: (frame) => { o.frame = frame; env.requestRender(); },
+      frame: JSON.parse(JSON.stringify(initial)),
+      onCommit: (frame) => {
+        // Esc, or committing an unchanged editor, must leave history untouched.
+        if (JSON.stringify(frame) !== JSON.stringify(initial)) {
+          env.scene.commit();
+          o.frame = frame;
+        }
+        env.requestRender();
+      },
       onCancel: () => env.requestRender(),
     });
   },

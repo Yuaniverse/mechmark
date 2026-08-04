@@ -52,9 +52,12 @@ export const type = {
     const fixed = corners(o).find((c) => c.id === opp);
     o.x = fixed.x; o.y = fixed.y; o.w = p.x - fixed.x; o.h = p.y - fixed.y;
   },
-  // Magnetic edge/center snap while resizing a corner (called by select.js
+  // Magnetic edge snap while resizing a corner (called by select.js
   // before moveHandle, unless Alt is held) — same convention as linear.js.
-  snapHandle(o, id, p, env) { return snapPoint(p, env, { excludeId: o.id }); },
+  // `sticky` is the caller's hysteresis state (capture/release), round-tripped
+  // through select.js's drag object; snapPoint already returns the updated
+  // sticky, so just forward it.
+  snapHandle(o, id, p, env, sticky) { return snapPoint(p, env, { excludeId: o.id, sticky }); },
   translate(o, dx, dy) { o.x += dx; o.y += dy; },
 };
 
@@ -69,16 +72,20 @@ function makeObj(a, b, shift) {
 
 export const tool = {
   reset,
-  onPointerDown(p) { st = { a: { ...p }, b: { ...p } }; },
+  onPointerDown(p) { st = { a: { ...p }, b: { ...p }, sticky: { x: null, y: null } }; },
   onPointerMove(p, env, ev) {
     if (!st) return;
-    // Magnetic edge/center snap while dragging out the box (Alt held = off).
-    if (!ev?.altKey) { const r = snapPoint(p, env); st.b = r.p; st.guides = r.guides; }
-    else { st.b = { ...p }; st.guides = null; }
+    // Magnetic edge snap while dragging out the box (Alt held = off).
+    // sticky round-trips through st.sticky for capture/release hysteresis.
+    if (!ev?.altKey) { const r = snapPoint(p, env, { sticky: st.sticky }); st.b = r.p; st.guides = r.guides; st.sticky = r.sticky; }
+    else { st.b = { ...p }; st.guides = null; st.sticky = { x: null, y: null }; }
   },
   onPointerUp(p, env, ev) {
     if (!st) return;
-    if (!ev?.altKey) st.b = snapPoint(p, env).p; else st.b = { ...p };
+    // Re-snap the raw pointer point here (not st.b) using the SAME sticky
+    // state built up during the drag — otherwise pointer-up would re-judge
+    // capture radius from scratch and the box could visibly jump at release.
+    if (!ev?.altKey) st.b = snapPoint(p, env, { sticky: st.sticky }).p; else st.b = { ...p };
     const o = makeObj(st.a, st.b, env.shiftDown);
     reset();
     if (Math.abs(o.w) >= env.px(3) && Math.abs(o.h) >= env.px(3)) env.addObject(o);

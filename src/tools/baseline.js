@@ -25,7 +25,7 @@
 // flipArrows/editText wholesale via the registry — this file only needs to
 // build the object's geometry, not re-implement any of that behaviour.
 
-import { sub, add, scale, norm, perp, dot, dist, mid, projectToLine, orthoSnap, distToSegment } from '../geom.js';
+import { sub, add, scale, norm, perp, dot, dist, mid, angleOf, projectToLine, orthoSnap, distToSegment } from '../geom.js';
 import { dimStackStep } from '../draw.js';
 import * as style from '../style.js';
 
@@ -57,13 +57,11 @@ function chooseAxis(e) {
 //  - horizontal/vertical: 'level' is the literal y/x the dimension line sits
 //    on (same meaning as linear.js's own `level`), so we just walk it past
 //    d2.y / d2.x in the direction the edge already runs.
-//  - aligned: 'level' is linear.js's signed perpendicular-offset-from-(a,b)
-//    convention. Here a = foot (ON the edge) and b = target (OFF the edge),
-//    so b-a is already perpendicular to the edge, which means the offset
-//    direction perp(norm(b-a)) is parallel to the edge itself — i.e. `level`
-//    slides the dimension line ALONG the edge, past its far end, by exactly
-//    the amount needed to land it at edge-arclength q = len(d1,d2) + (k+1)*step.
-function levelForLayer(d1, d2, axis, step, k, foot, p) {
+//  - aligned: new linear objects store the dimension line's absolute normal
+//    coordinate.  The frozen direction is foot->target (perpendicular to the
+//    baseline), and the line is placed past d2 at edge-arclength
+//    q = len(d1,d2) + (k+1)*step.
+function levelForLayer(d1, d2, axis, step, k, foot, alignedAngle) {
   if (axis === 'horizontal') {
     const sign = Math.sign(d2.y - d1.y) || 1;
     return d2.y + sign * (k + 1) * step;
@@ -74,17 +72,22 @@ function levelForLayer(d1, d2, axis, step, k, foot, p) {
   }
   const e = norm(sub(d2, d1));
   const q = dist(d1, d2) + (k + 1) * step;
-  const n = perp(norm(sub(p, foot)));
-  return (q - dot(sub(foot, d1), e)) * dot(n, e);
+  const n = { x: -Math.sin(alignedAngle), y: Math.cos(alignedAngle) };
+  return dot(foot, n) + (q - dot(sub(foot, d1), e)) * dot(n, e);
 }
 
-// Local mirror of linear.js's internal `ends()` — pure geometry, no object
-// reference, kept here rather than imported so baseline.js has zero coupling
-// to linear.js beyond "produce a kind:'linear' object" (per the red line and
-// the "don't export linear.js's render()" instruction).
-function dimEnds(a, b, axis, level) {
+// Local mirror of linear.js's endpoint resolver — pure geometry, no object
+// reference, kept here rather than imported so baseline.js has zero runtime
+// coupling to linear.js beyond "produce a kind:'linear' object" (per the red
+// line above).
+function dimEnds(a, b, axis, level, alignedAngle) {
   if (axis === 'horizontal') return { A: { x: a.x, y: level }, B: { x: b.x, y: level } };
   if (axis === 'vertical') return { A: { x: level, y: a.y }, B: { x: level, y: b.y } };
+  if (Number.isFinite(alignedAngle)) {
+    const n = { x: -Math.sin(alignedAngle), y: Math.cos(alignedAngle) };
+    const project = (p) => add(p, scale(n, level - dot(p, n)));
+    return { A: project(a), B: project(b) };
+  }
   const n = perp(norm(sub(b, a)));
   return { A: add(a, scale(n, level)), B: add(b, scale(n, level)) };
 }
@@ -93,10 +96,11 @@ function makeEdgeObj(d1, d2, groupId) {
   return { kind: 'baseline', groupId, style: style.snapshot(true), a: { ...d1 }, b: { ...d2 } };
 }
 
-function makeSegObj(foot, p, axis, level, groupId) {
+function makeSegObj(foot, p, axis, level, groupId, alignedAngle) {
   return {
     kind: 'linear', groupId, style: { ...style.snapshot(true), dimArrowEnds: 'one' },
     a: { ...foot }, b: { ...p }, axis, level,
+    ...(axis === 'aligned' && Number.isFinite(alignedAngle) ? { alignedAngle } : {}),
     text: '', extOver: null, labelT: null, arrowEnd: 'b',
   };
 }
@@ -140,7 +144,7 @@ let st = null;
 const reset = () => { st = null; };
 
 function openInput(env, obj, onDone) {
-  const { A, B } = dimEnds(obj.a, obj.b, obj.axis, obj.level);
+  const { A, B } = dimEnds(obj.a, obj.b, obj.axis, obj.level, obj.alignedAngle);
   env.beginTextInput({
     worldPos: mid(A, B), fontSize: obj.style.textSize, color: obj.style.color, multiline: false, initial: '',
     onCommit: (text) => { env.addObject({ ...obj, text }); onDone(); },
@@ -166,8 +170,12 @@ export const tool = {
     }
     if (st.stage === 'target') {
       const foot = projectToLine(p, st.d1, st.d2);
-      const level = levelForLayer(st.d1, st.d2, st.axis, st.step, st.k, foot, p);
-      const obj = makeSegObj(foot, p, st.axis, level, st.groupId);
+      const v = sub(p, foot);
+      const alignedAngle = st.axis === 'aligned'
+        ? (Math.hypot(v.x, v.y) < 1e-9 ? angleOf(perp(norm(sub(st.d2, st.d1)))) : angleOf(v))
+        : undefined;
+      const level = levelForLayer(st.d1, st.d2, st.axis, st.step, st.k, foot, alignedAngle);
+      const obj = makeSegObj(foot, p, st.axis, level, st.groupId, alignedAngle);
       st.stage = 'wait';
       openInput(env, obj, () => { st.stage = 'target'; st.k += 1; }); // next click continues, one layer further out
       return;
@@ -203,8 +211,12 @@ export const tool = {
       ctx.restore();
     } else if (st.stage === 'target' && st._cur) {
       const foot = projectToLine(st._cur, st.d1, st.d2);
-      const level = levelForLayer(st.d1, st.d2, st.axis, st.step, st.k, foot, st._cur);
-      const ghost = makeSegObj(foot, st._cur, st.axis, level, st.groupId);
+      const v = sub(st._cur, foot);
+      const alignedAngle = st.axis === 'aligned'
+        ? (Math.hypot(v.x, v.y) < 1e-9 ? angleOf(perp(norm(sub(st.d2, st.d1)))) : angleOf(v))
+        : undefined;
+      const level = levelForLayer(st.d1, st.d2, st.axis, st.step, st.k, foot, alignedAngle);
+      const ghost = makeSegObj(foot, st._cur, st.axis, level, st.groupId, alignedAngle);
       env.typeFor('linear').draw(ctx, ghost, env); // reuse linear's full renderer via the registry
     }
   },

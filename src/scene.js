@@ -51,6 +51,11 @@ export class Scene {
     this._undo.push(this._snapshot());
     if (this._undo.length > 200) this._undo.shift();
     this._redo.length = 0;
+    // History state is observable UI state too. In-place mutations (dragging,
+    // handle edits, etc.) deliberately call commit() before changing an object
+    // and do not subsequently call add/remove/setImage, so without this emit
+    // undo/redo controls can remain stale after a new history branch is made.
+    this._emit();
   }
 
   add(obj) {

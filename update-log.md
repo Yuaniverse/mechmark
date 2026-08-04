@@ -1,5 +1,16 @@
 # Update Log
 
+## 2026-07-30
+- Fixed dragging a selection getting magnetically "stuck" on a snap line: whole-object moves re-derived dx/dy from the previous frame's (already-snapped) position on every pointermove, so once an edge landed on a line, escaping needed a single frame's movement bigger than the snap tolerance — a slow drag could never pull free no matter how far the cursor travelled in total. Whole-selection dragging now measures displacement cumulatively from the fixed point/box captured at pointer-down, so a snapped drag always releases after a bounded, predictable cursor distance.
+- Reworked magnetic snapping (rectangle/revision-cloud edges, whole-selection moves, corner-resize handles, and linear/baseline dimension handles) to use separate capture and release thresholds instead of one shared radius: an unsnapped edge now needs to come within 7 screen px to grab a line (up from 2px), but once snapped it takes 12px of movement to let go — easy to land on, hard to fall off by accident. The "is this edge actually nearby on the other axis" relevance check was also widened from 24px to 64px, so edges that are roughly aligned but not perfectly level with each other still snap. Hold Alt to bypass snapping entirely, as before.
+
+## 2026-07-27
+- Added PowerPoint-style free-text boxes: click for auto-width or drag horizontally for a fixed width; fixed-width boxes soft-wrap long text, selected boxes expose side handles for resizing, and contextual left/center/right controls align multi-line text. Existing text objects remain compatible.
+- Bumped app version to 0.1.8.
+
+## 2026-07-22
+- Bumped app version to 0.1.7.
+
 ## 2026-07-18
 - Added an arrow-head style toggle (實心箭頭/圓點) for the arrow mark tool, in the top style bar as a segmented control next to the dimension-arrowhead toggle (shown only while the arrow tool or an arrow selection is active). New style property `arrowHead` defaults to the existing solid ISO arrowhead, so all previously drawn arrows are unaffected.
 - Added re-editable PNG: saving now embeds the full scene (objects + base image + image metadata) as a standard PNG iTXt chunk (`mechmark:scene`), so a saved file opens elsewhere as an ordinary image but drops right back into MechMark as a fully editable document — via open-file, paste, or drag-drop, all of which transparently detect and restore the embedded scene before falling back to a normal image load. Object ids are renumbered past any restored ones so newly added objects never collide. Clipboard copy is unaffected (Chromium's clipboard strips PNG metadata, so embedding there would be pointless); a PNG without the metadata, or with corrupt/foreign metadata, loads exactly as before. New pure module `src/png-meta.js` implements the PNG chunk read/write (incl. CRC32) with no DOM dependency, covered by `dev/png-meta-test/test-png-meta.js`.

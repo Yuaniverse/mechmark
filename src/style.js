@@ -11,6 +11,7 @@ export const current = {
   lineWidth: 2.5,    // markup default (PRD FR-STYLE: marks 2.5)
   dimLineWidth: 1.4, // dimension lines default thinner (FR-STYLE-4)
   textSize: 15,
+  textAlign: 'center', // free-text paragraph alignment: 'left' | 'center' | 'right'
   color: '#E5342B',  // stroke / line / border colour
   lineStyle: 'solid', // 'solid' | 'dashed'
   arrowEnds: 'one',   // 'one' | 'both' — arrow tool only
@@ -23,8 +24,8 @@ export const current = {
 };
 
 export const RANGE = {
-  lineWidth: [1, 8, 0.5],
-  dimLineWidth: [0.5, 8, 0.5],
+  lineWidth: [1, 20, 0.5],
+  dimLineWidth: [0.5, 20, 0.5],
   textSize: [10, 80, 1],
   hlWidth: [2, 40, 1], // highlighter can be much wider than a pen
 };
@@ -57,6 +58,7 @@ export function snapshot(isDimension = false) {
   return {
     lineWidth: isDimension ? current.dimLineWidth : current.lineWidth,
     textSize: current.textSize,
+    textAlign: current.textAlign,
     color: current.color,
     lineStyle: current.lineStyle,
     arrowEnds: current.arrowEnds,

@@ -18,10 +18,16 @@ export function renderToCanvas(scene, { scale, pad = 24 } = {}) {
   // Pure-vector output (no base) has nothing to keep 1:1, so it renders at 2x.
   // An explicit `scale` arg still forces the legacy single-canvas path.
   const SS = 2; // annotation supersample factor (base-image layered path)
+  // Bounds for labels must use the same Canvas font metrics as rendering.
+  // Supplying a scratch context here lets dimension types place their label,
+  // leader and degrade geometry exactly before the output canvas is sized.
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+  const boundsEnv = { ctx: measureCtx, px: (n) => n, zoom: 1 };
   // Union of all annotation bounds (world space).
   let bb = null;
   for (const o of scene.objects) {
-    const b = typeFor(o.kind)?.bounds?.(o);
+    const b = typeFor(o.kind)?.bounds?.(o, boundsEnv);
     if (!b) continue;
     bb = bb ? { minX: Math.min(bb.minX, b.minX), minY: Math.min(bb.minY, b.minY), maxX: Math.max(bb.maxX, b.maxX), maxY: Math.max(bb.maxY, b.maxY) } : { ...b };
   }
@@ -232,10 +238,11 @@ function serializeScene(scene) {
   });
 }
 
-// Resolves only once the blob has actually been produced and the download
-// triggered — a null blob (oversized canvas / out of memory) rejects so callers
-// don't show a "saved" toast for a file that was never written.
-export async function savePNG(scene, filename = 'mechmark.png') {
+// Render the full document to a re-editable PNG blob: the pixels plus the
+// scene JSON embedded as a metadata chunk (see serializeScene / png-meta.js).
+// Shared by savePNG and any other caller that needs the bytes without also
+// triggering a browser download (e.g. saving to a known path, thumbnailing).
+export async function sceneToPngBlob(scene) {
   const cv = renderToCanvas(scene);
   const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
   if (!blob) throw new Error('PNG 產生失敗（圖片可能過大）');
@@ -250,6 +257,37 @@ export async function savePNG(scene, filename = 'mechmark.png') {
   } catch {
     outBlob = blob;
   }
+  return outBlob;
+}
+
+// Render a small preview PNG (longest edge <= maxEdge) of the composited
+// scene, for use where a full-resolution export would be wasteful (e.g. a
+// file-browser thumbnail). Never upscales — a capture already smaller than
+// maxEdge is used as-is.
+export async function sceneToThumbBlob(scene, maxEdge = 240) {
+  const cv = renderToCanvas(scene);
+  const scale = Math.min(1, maxEdge / Math.max(cv.width, cv.height));
+  const outW = Math.max(1, Math.round(cv.width * scale));
+  const outH = Math.max(1, Math.round(cv.height * scale));
+  const thumb = document.createElement('canvas');
+  thumb.width = outW; thumb.height = outH;
+  const ctx = thumb.getContext('2d');
+  // Smoothing back ON here — unlike renderToCanvas's 1:1 base layer (which is
+  // deliberately nearest-neighbor to stay bit-faithful), a downscaled thumbnail
+  // needs resampling to avoid aliasing.
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cv, 0, 0, cv.width, cv.height, 0, 0, outW, outH);
+  const blob = await new Promise((res) => thumb.toBlob(res, 'image/png'));
+  if (!blob) throw new Error('縮圖產生失敗');
+  return blob;
+}
+
+// Resolves only once the blob has actually been produced and the download
+// triggered — a null blob (oversized canvas / out of memory) rejects so callers
+// don't show a "saved" toast for a file that was never written.
+export async function savePNG(scene, filename = 'mechmark.png') {
+  const outBlob = await sceneToPngBlob(scene);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(outBlob);
   a.download = filename;

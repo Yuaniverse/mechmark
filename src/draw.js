@@ -40,6 +40,73 @@ export function measureLabel(ctx, text, fontSize) {
   return w;
 }
 
+// Geometry-only counterparts of the drawing primitives below.  Export asks
+// each object type for bounds before its final canvas exists, so these helpers
+// keep the AABB calculations in step with the shapes that are actually drawn.
+// A real 2D context is supplied by io.js for exact font metrics; the fallback
+// is deliberately conservative for headless callers/tests.
+export function labelMetrics(ctx, text, fontSize) {
+  const lines = String(text).split('\n');
+  let w = 0;
+  if (ctx?.measureText) {
+    setFont(ctx, fontSize);
+    for (const line of lines) w = Math.max(w, ctx.measureText(line).width);
+  } else {
+    // One em per Unicode code point safely covers the engineering labels used
+    // by the app (including CJK) without relying on a browser font engine.
+    for (const line of lines) w = Math.max(w, Array.from(line).length * fontSize);
+  }
+  return { w, h: fontSize * 1.25 * lines.length };
+}
+
+export function boundsFromPoints(points, pad = 0) {
+  const finite = points.filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y));
+  if (!finite.length) return null;
+  const xs = finite.map((p) => p.x), ys = finite.map((p) => p.y);
+  return {
+    minX: Math.min(...xs) - pad, minY: Math.min(...ys) - pad,
+    maxX: Math.max(...xs) + pad, maxY: Math.max(...ys) + pad,
+  };
+}
+
+export function unionBounds(...items) {
+  const bs = items.flat(Infinity).filter(Boolean);
+  if (!bs.length) return null;
+  return {
+    minX: Math.min(...bs.map((b) => b.minX)), minY: Math.min(...bs.map((b) => b.minY)),
+    maxX: Math.max(...bs.map((b) => b.maxX)), maxY: Math.max(...bs.map((b) => b.maxY)),
+  };
+}
+
+export function labelBounds(ctx, { pos, text, angle = 0, fontSize, padX = 4, padY = 2 }) {
+  let a = angle;
+  if (a > Math.PI / 2 || a < -Math.PI / 2) a += Math.PI;
+  const m = labelMetrics(ctx, text, fontSize);
+  const hw = m.w / 2 + padX, hh = m.h / 2 + padY;
+  const ca = Math.abs(Math.cos(a)), sa = Math.abs(Math.sin(a));
+  const ex = hw * ca + hh * sa, ey = hw * sa + hh * ca;
+  return { minX: pos.x - ex, minY: pos.y - ey, maxX: pos.x + ex, maxY: pos.y + ey };
+}
+
+export function isoArrowBounds(tip, angle, size) {
+  const w = size * 0.352, ca = Math.cos(angle), sa = Math.sin(angle);
+  const localToWorld = (x, y) => ({ x: tip.x + x * ca - y * sa, y: tip.y + x * sa + y * ca });
+  return boundsFromPoints([tip, localToWorld(-size, -w), localToWorld(-size, w)]);
+}
+
+// Exact AABB for a directed circular arc. delta may be positive or negative;
+// endpoints plus every cardinal angle lying inside the sweep are considered.
+export function circularArcBounds(center, radius, start, delta) {
+  const tau = Math.PI * 2;
+  const mod = (a) => ((a % tau) + tau) % tau;
+  const inSweep = (a) => delta >= 0
+    ? mod(a - start) <= delta + 1e-10
+    : mod(start - a) <= -delta + 1e-10;
+  const angles = [start, start + delta];
+  for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) if (inSweep(a)) angles.push(a);
+  return boundsFromPoints(angles.map((a) => add(center, fromAngle(a, radius))));
+}
+
 // Thin barbed ISO arrowhead. tip = point of the arrow, angle = direction the
 // arrow points toward (radians). Proportions match the design marker.
 export function drawIsoArrow(ctx, tip, angle, size, color) {

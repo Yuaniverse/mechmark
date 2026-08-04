@@ -133,6 +133,9 @@ body {
 }
 .seg-cell { width: 34px; display: flex; align-items: center; justify-content: center; border: none; background: none; cursor: pointer; }
 .seg-cell.active { background: var(--segmented-active); }
+.text-align .seg-cell { width: 30px; color: var(--text-muted-1); }
+.text-align .seg-cell:hover { color: var(--text-primary); }
+.text-align .seg-cell.active { color: var(--text-primary); }
 
 .specials { gap: 4px; }
 .spec-btn {
@@ -261,20 +264,29 @@ body {
 .rail-flyout button.active { background: var(--accent); color: #fff; }
 .rail-flyout button.active svg { color: #fff; }
 
+/* ===== Stage (canvas + filmstrip column) ===== */
+.stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
 /* ===== Canvas ===== */
-.canvas-wrap { flex: 1; position: relative; background: var(--canvas-bg); min-width: 0; overflow: hidden; }
+.canvas-wrap { flex: 1; min-height: 0; position: relative; background: var(--canvas-bg); min-width: 0; overflow: hidden; }
 #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
 .canvas-wrap.tool-select #canvas { cursor: default; }
 .canvas-wrap.tool-highlighter #canvas { cursor: none; }
 
 .inline-input {
   position: absolute; z-index: 20;
+  box-sizing: content-box;
   font-family: var(--font-sans); color: var(--annotation);
   background: #fff; border: 1.5px solid var(--accent); border-radius: 4px;
   padding: 1px 5px; outline: none; line-height: 1.2;
   box-shadow: 0 2px 10px rgba(31, 36, 48, 0.12);
 }
-.inline-textarea { resize: none; overflow: hidden; }
+.inline-textarea {
+  resize: none; overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
 
 /* ===== FCF structured editor ===== */
 .fcf-editor {
@@ -430,6 +442,82 @@ body {
   background: rgba(255, 255, 255, 0.08); padding: 2px 7px; border-radius: 5px; white-space: nowrap;
 }
 .help-note { font-size: 11.5px; color: #9aa1ad; margin-top: 6px; }
+
+/* ===== Filmstrip (recent-capture history) ===== */
+/* Sits below .canvas-wrap inside .stage, never on top of it — a column
+   sibling, not an overlay, so it compresses the canvas rather than covering
+   it. Hidden entirely (via the [hidden] attribute set from filmstrip.js)
+   when the recent-history bridge isn't available (plain-browser build). */
+.filmstrip {
+  flex: none; display: flex; flex-direction: column;
+  border-top: 1px solid var(--border); background: var(--chrome-bg);
+}
+.filmstrip[hidden] { display: none; }
+.filmstrip-head { flex: none; display: flex; align-items: center; }
+.filmstrip-toggle {
+  flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px;
+  padding: 0 12px; border: none; background: none; cursor: pointer;
+  font-size: 12px; color: var(--text-secondary); text-align: left;
+}
+/* Sibling of the toggle rather than a child of it: nested inside, every click
+   on the "..." would also hit the toggle's collapse handler. */
+.filmstrip-menu-btn {
+  flex: none; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
+  border: none; background: none; cursor: pointer; border-radius: 6px;
+  font-size: 14px; line-height: 1; color: var(--text-muted-1);
+}
+.filmstrip-menu-btn:hover { background: var(--control-bg); }
+.filmstrip-menu-btn[hidden] { display: none; }
+.filmstrip-toggle:hover { background: var(--control-bg); }
+.filmstrip-caret { flex: none; transition: transform 0.15s ease; }
+.filmstrip.collapsed .filmstrip-caret { transform: rotate(-90deg); }
+.filmstrip-count { font-family: var(--font-mono); color: var(--text-muted-1); }
+.filmstrip-track {
+  flex: none; height: 76px; display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin; scrollbar-color: var(--control-border) transparent;
+}
+.filmstrip.collapsed .filmstrip-track { display: none; }
+.filmstrip-track::-webkit-scrollbar { height: 6px; }
+.filmstrip-track::-webkit-scrollbar-thumb { background: var(--control-border); border-radius: 3px; }
+.filmstrip-track::-webkit-scrollbar-track { background: transparent; }
+.filmstrip-empty { font-size: 12px; color: var(--text-muted-2); padding: 0 4px; white-space: nowrap; }
+
+.film-item {
+  position: relative; flex: none; display: flex; flex-direction: column; gap: 3px;
+  padding: 4px; border: 1.5px solid transparent; border-radius: 8px;
+  background: none; cursor: pointer; font-family: var(--font-sans);
+}
+.film-item:hover { background: var(--control-bg); }
+.film-item.active { border-color: var(--accent); }
+.film-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.film-item.loading { opacity: 0.55; cursor: wait; }
+.film-thumb-wrap {
+  height: 48px; width: 100%; max-width: 120px; display: flex; align-items: center; justify-content: center;
+  background: #23262f; border-radius: 4px; overflow: hidden;
+}
+.film-thumb { height: 48px; width: auto; max-width: 120px; object-fit: contain; display: block; }
+.film-thumb-placeholder { width: 40px; height: 48px; background: rgba(255, 255, 255, 0.06); border-radius: 4px; }
+.film-meta {
+  display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-muted-1);
+  white-space: nowrap;
+}
+.film-badge {
+  font-family: var(--font-mono); font-size: 10px; color: var(--text-muted-1);
+  background: var(--control-bg); padding: 0 4px; border-radius: 4px;
+}
+.film-pin {
+  position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent);
+}
+/* Positioning-only modifier on the existing .rail-flyout menu language, so the
+   filmstrip's context/settings menus look identical to the rail's tool flyouts
+   instead of introducing a second popup style. */
+.film-menu { position: fixed; z-index: 70; min-width: 0; }
+.film-menu button { min-width: 118px; }
+.film-menu-note {
+  padding: 4px 12px 2px; font-size: 11px; color: var(--text-muted-2); white-space: nowrap;
+}
 
 /* ===== Toast ===== */
 .toast {

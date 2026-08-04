@@ -5,6 +5,9 @@ import { App } from './app.js';
 import * as style from './style.js';
 import { copyToClipboard, savePNG, loadImageInto } from './io.js';
 import { initFcfEditor } from './fcf-editor.js';
+import { createSnipFilenameGenerator } from './filename.js';
+import { initRecent } from './recent.js';
+import { initFilmstrip } from './filmstrip.js';
 
 // --- register tool modules ---
 // Core (built first). Fan-out leaf tools are appended here as they land.
@@ -46,6 +49,16 @@ const scene = new Scene();
 const canvas = document.getElementById('canvas');
 const wrap = document.getElementById('canvas-wrap');
 const dropHint = document.getElementById('drop-hint');
+const filenameDisplay = document.getElementById('filename');
+const nextSnipFilename = createSnipFilenameGenerator();
+let activeFilename = '';
+
+function assignNextSnipFilename() {
+  activeFilename = nextSnipFilename();
+  filenameDisplay.textContent = activeFilename;
+}
+
+assignNextSnipFilename();
 
 let activeEditor = null;
 
@@ -309,6 +322,11 @@ function reflectBarGroups() {
     const el = document.getElementById(elId);
     if (el) el.style.display = toolSet.has(toolId) ? '' : 'none';
   }
+  // Paragraph alignment is intentionally narrower than the generic text-size
+  // group: only free-text objects own a resizable multi-line text box.
+  const hasTextSelection = [...app.selection].some((id) => scene.byId(id)?.kind === 'text');
+  const textAlignEl = document.getElementById('textAlign');
+  if (textAlignEl) textAlignEl.style.display = (toolId === 'text' || hasTextSelection || activeEditor?.isTextEditor) ? '' : 'none';
 }
 // Close up any now-orphaned .sb-div separators so the scroll strip never shows
 // a doubled or dangling divider. Must run after ALL group visibility (incl.
@@ -352,6 +370,17 @@ function reflectStyleBar(sel) {
     sw.classList.toggle('active', on);
   });
   document.querySelectorAll('#lineStyle .seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === s.lineStyle));
+  const selectedText = [...app.selection].map((id) => scene.byId(id)).filter((o) => o?.kind === 'text');
+  let textAlignValue = activeEditor?.isTextEditor ? activeEditor.textAlign : style.current.textAlign;
+  let textAlignMixed = false;
+  if (!activeEditor?.isTextEditor && selectedText.length) {
+    const values = new Set(selectedText.map((o) => o.style?.textAlign || 'center'));
+    textAlignMixed = values.size > 1;
+    if (!textAlignMixed) textAlignValue = values.values().next().value;
+  }
+  document.querySelectorAll('#textAlign .seg-cell').forEach((c) =>
+    c.classList.toggle('active', !textAlignMixed && c.dataset.textalign === textAlignValue)
+  );
   updateArrowFace(); // 單/雙箭頭 lives on the arrow rail combo now, not the style bar
   const isLinearCtx = app.activeToolId === 'linear' || app.activeToolId === 'baseline' ||
     [...app.selection].some((id) => scene.byId(id)?.kind === 'linear');
@@ -419,7 +448,7 @@ document.querySelectorAll('.stepper').forEach((st) => {
         for (const id of app.selection) {
           const o = scene.byId(id);
           if (o.kind === 'highlighter') { const [lo, hi] = style.RANGE.hlWidth; o.style.lineWidth = Math.max(lo, Math.min(hi, o.style.lineWidth + dir)); }
-          else o.style.lineWidth = Math.max(0.5, Math.min(8, o.style.lineWidth + dir * 0.5));
+          else o.style.lineWidth = Math.max(0.5, Math.min(style.RANGE.lineWidth[1], o.style.lineWidth + dir * 0.5));
         }
         app.requestRender();
       } else {
@@ -447,7 +476,7 @@ function applyStepperValue(key, value) {
       for (const id of app.selection) {
         const o = scene.byId(id);
         if (o.kind === 'highlighter') { const [lo, hi] = style.RANGE.hlWidth; o.style.lineWidth = Math.max(lo, Math.min(hi, value)); }
-        else o.style.lineWidth = Math.max(0.5, Math.min(8, value));
+        else o.style.lineWidth = Math.max(0.5, Math.min(style.RANGE.lineWidth[1], value));
       }
       app.requestRender();
     } else {
@@ -506,14 +535,22 @@ document.getElementById('custom-color').addEventListener('input', (e) => applyCo
 // context (tool active w/ nothing selected, or a highlighter selected);
 // otherwise the shared current colour (FR-STYLE).
 function applyColor(value) {
-  if (highlighterContext(selectedObj())) {
-    style.set('hlColor', value);
-    if (app.selection.size) {
-      scene.commit();
-      for (const id of app.selection) { const o = scene.byId(id); if (o.kind === 'highlighter') o.style.color = value; }
-      app.requestRender();
-    }
+  const selected = [...app.selection].map((id) => scene.byId(id)).filter(Boolean);
+  if (selected.length) {
+    // A mixed selection is one style target. Update both remembered creation
+    // colours as applicable, then every selected object, independent of which
+    // object happened to be selected first.
+    if (selected.some((o) => o.kind === 'highlighter')) style.set('hlColor', value);
+    if (selected.some((o) => o.kind !== 'highlighter')) style.set('color', value);
+    scene.commit();
+    for (const o of selected) o.style.color = value;
+    app.requestRender();
     reflectStyleBar(selectedObj());
+    return;
+  }
+  if (highlighterContext(null)) {
+    style.set('hlColor', value);
+    reflectStyleBar(null);
     return;
   }
   applyStyle('color', value);
@@ -521,6 +558,30 @@ function applyColor(value) {
 document.getElementById('lineStyle').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
   applyStyle('lineStyle', c.dataset.linestyle);
+});
+document.getElementById('textAlign').addEventListener('click', (e) => {
+  const c = e.target.closest('.seg-cell'); if (!c) return;
+  const value = c.dataset.textalign;
+  if (!['left', 'center', 'right'].includes(value)) return;
+  // Always remember the most recent choice for subsequently created text.
+  style.set('textAlign', value);
+  if (activeEditor?.isTextEditor) {
+    // Existing-text editing owns its undo snapshot in text.js. Keep this live
+    // UI edit in the editor metadata so it commits together with the text.
+    activeEditor.textAlign = value;
+    activeEditor.el.style.textAlign = value;
+  } else {
+    const selectedText = [...app.selection].map((id) => scene.byId(id)).filter((o) => o?.kind === 'text');
+    if (selectedText.length) {
+      const changed = selectedText.some((o) => (o.style?.textAlign || 'center') !== value);
+      if (changed) {
+        scene.commit();
+        for (const o of selectedText) o.style.textAlign = value;
+        app.requestRender();
+      }
+    }
+  }
+  reflectStyleBar(selectedObj());
 });
 document.getElementById('dimArrowEnds').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
@@ -584,10 +645,11 @@ document.getElementById('btn-new').addEventListener('click', () => {
   scene.commit();
   scene.remove(scene.objects.map((o) => o.id));
   scene.setImage(null, 0, 0);
+  balloonApi?.reset();
   app.selection.clear();
   app.view = { zoom: 1, panX: 0, panY: 0 };
   app.ui.setZoom(100);
-  document.getElementById('filename').textContent = '未命名截圖';
+  assignNextSnipFilename();
   dropHint.classList.remove('hidden');
   app.requestRender();
 });
@@ -615,6 +677,7 @@ document.getElementById('btn-save').addEventListener('click', async () => {
 const btnCapture = document.getElementById('btn-capture');
 if (btnCapture && window.mechmarkHost?.isElectron) {
   btnCapture.hidden = false;
+  btnCapture.style.removeProperty('display');
   btnCapture.addEventListener('click', () => { window.mechmarkHost.requestCapture(); });
 }
 // Toast: feedback for actions triggered off-canvas (hotkeys) or whose button
@@ -653,7 +716,7 @@ const TOOL_HINTS = {
   arrow: '拖曳畫箭頭；樣式列可切換單/雙箭頭',
   rect: '拖曳畫矩形',
   ellipse: '拖曳畫圓／橢圓',
-  text: '點擊畫布輸入文字',
+  text: '點擊輸入自動寬度文字；水平拖曳先建立固定寬度文字方塊',
   pen: '按住拖曳自由繪製',
   highlighter: '按住拖曳繪製螢光筆線條',
   balloon: '點擊放置球標、拖曳＝帶指引箭頭 → 輸入編號',
@@ -723,6 +786,13 @@ function renderHelpPanel() {
   if (window.mechmarkHost?.isElectron) {
     html += helpSection('螢幕截圖（Electron）', helpRow('觸發截圖', formatAccelCompact(captureHotkeyAccel))) +
       '<div class="help-note">可在狀態列的「截圖快捷鍵」按鈕上點一下重新設定。</div>';
+
+    const recentRows = [
+      helpRow('切換膠捲條', 'F2'),
+      helpRow('點縮圖切換截圖（會自動存回目前標註）', '點擊'),
+    ].join('');
+    html += helpSection('最近截圖', recentRows) +
+      '<div class="help-note">切換歷史後無法用 Ctrl+Z 復原。</div>';
   }
 
   helpPanelBody.innerHTML = html;
@@ -751,10 +821,13 @@ document.getElementById('zoom-in').addEventListener('click', () => app.setZoom(a
 document.getElementById('zoom-out').addEventListener('click', () => app.setZoom(app.view.zoom / 1.2));
 
 // ===== Inline text editor =====
-function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommit, onCancel, prefill, caret, anchor, angle, env }) {
+function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommit, onCancel, prefill, caret, anchor, angle, env, boxWidth, textAlign }) {
   endTextInput();
   const el = document.getElementById(multiline ? 'inline-textarea' : 'inline-input');
-  const screen = (env || app.env).toScreen(worldPos);
+  const editorEnv = env || app.env;
+  const screen = editorEnv.toScreen(worldPos);
+  const isTextEditor = textAlign !== undefined || boxWidth !== undefined;
+  const resolvedTextAlign = isTextEditor && ['left', 'center', 'right'].includes(textAlign) ? textAlign : 'center';
   el.hidden = false;
   el.value = initial ?? prefill ?? '';
   el.style.left = screen.x + 'px';
@@ -764,12 +837,17 @@ function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommi
   const rot = angle ? ` rotate(${angle * 180 / Math.PI}deg)` : '';
   el.style.transform = (anchor === 'top' ? 'translate(-50%, 0)' : 'translate(-50%,-50%)') + rot;
   el.style.transformOrigin = anchor === 'top' ? 'center top' : 'center center';
-  el.style.textAlign = anchor === 'top' ? 'center' : 'left';
-  el.style.font = `${(fontSize || 15) * app.view.zoom}px 'IBM Plex Sans', sans-serif`;
+  el.style.textAlign = isTextEditor ? resolvedTextAlign : (anchor === 'top' ? 'center' : 'left');
+  el.style.font = `${(fontSize || 15) * editorEnv.zoom}px 'IBM Plex Sans', sans-serif`;
+  el.style.lineHeight = isTextEditor ? '1.25' : '1.2';
   el.style.color = color || '#E5342B';
   el.style.minWidth = '2ch';
+  const fixedTextWidth = isTextEditor && Number.isFinite(boxWidth) && boxWidth > 0;
+  el.style.width = fixedTextWidth ? `${boxWidth * editorEnv.zoom}px` : '';
+  if (el.tagName === 'TEXTAREA') el.wrap = isTextEditor && !fixedTextWidth ? 'off' : 'soft';
+  activeEditor = { el, onCommit, onCancel, done: false, isTextEditor, textAlign: resolvedTextAlign, boxWidth };
   if (multiline) autosize(el);
-  activeEditor = { el, onCommit, onCancel, done: false };
+  reflectStyleBar(selectedObj());
   setTimeout(() => {
     el.focus();
     // 'end' keeps a prefix (e.g. Ø / R) and places the caret after it
@@ -778,29 +856,53 @@ function beginTextInput({ worldPos, fontSize, color, multiline, initial, onCommi
   }, 0);
 }
 function endTextInput() {
-  if (activeEditor) { activeEditor.el.hidden = true; activeEditor = null; }
+  if (activeEditor) {
+    activeEditor.el.hidden = true;
+    activeEditor.el.style.width = '';
+    if (activeEditor.el.tagName === 'TEXTAREA') activeEditor.el.wrap = 'soft';
+    activeEditor = null;
+    reflectStyleBar(selectedObj());
+  }
 }
 function commitEditor() {
   if (!activeEditor || activeEditor.done) return;
   activeEditor.done = true;
-  const { el, onCommit } = activeEditor;
-  const v = el.value; endTextInput(); onCommit?.(v);
+  const { el, onCommit, textAlign, boxWidth } = activeEditor;
+  const v = el.value;
+  const meta = { textAlign, boxWidth };
+  endTextInput(); onCommit?.(v, meta);
 }
 function cancelEditor() {
   if (!activeEditor || activeEditor.done) return;
   activeEditor.done = true;
   const { onCancel } = activeEditor; endTextInput(); onCancel?.();
 }
-function autosize(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
+let textMeasureCtx = null;
+function autosize(el) {
+  el.style.height = 'auto';
+  // Auto-width free text must stay visually single-line until the user inserts
+  // an explicit newline. A normal textarea has an implicit cols width and would
+  // otherwise wrap during editing, then jump back to one line after commit.
+  if (activeEditor?.isTextEditor && !(Number.isFinite(activeEditor.boxWidth) && activeEditor.boxWidth > 0)) {
+    textMeasureCtx ||= document.createElement('canvas').getContext('2d');
+    textMeasureCtx.font = getComputedStyle(el).font;
+    const natural = Math.max(...String(el.value).split('\n').map((line) => textMeasureCtx.measureText(line).width), 0);
+    const minimum = textMeasureCtx.measureText('MM').width;
+    el.style.width = `${Math.ceil(Math.max(minimum, natural + 1))}px`;
+  }
+  el.style.height = el.scrollHeight + 'px';
+}
 function insertGlyph(g) {
   if (!activeEditor) return;
   const el = activeEditor.el;
   const s = el.selectionStart ?? el.value.length, e = el.selectionEnd ?? el.value.length;
   el.value = el.value.slice(0, s) + g + el.value.slice(e);
   el.selectionStart = el.selectionEnd = s + g.length;
+  if (el.tagName === 'TEXTAREA') autosize(el);
   el.focus();
 }
 for (const el of [document.getElementById('inline-input'), document.getElementById('inline-textarea')]) {
+  el.addEventListener('input', () => { if (el.tagName === 'TEXTAREA') autosize(el); });
   el.addEventListener('keydown', (e) => {
     e.stopPropagation();
     if (e.key === 'Enter' && !(e.shiftKey && el.tagName === 'TEXTAREA')) { e.preventDefault(); commitEditor(); }
@@ -840,13 +942,21 @@ function pasteClipboard() {
   // old->new map per paste call, so every object from the same source group
   // lands on the same new tag.
   const groupMap = new Map();
+  const reservedGroupIds = new Set(scene.objects.map((o) => o.groupId).filter(Boolean));
+  const nextGroupId = (source) => {
+    let n = 1;
+    let candidate = `${source}_p${n}`;
+    while (reservedGroupIds.has(candidate)) candidate = `${source}_p${++n}`;
+    reservedGroupIds.add(candidate);
+    return candidate;
+  };
   for (const src of objClipboard) {
     const o = JSON.parse(JSON.stringify(src));
     delete o.id;          // scene.add() assigns a fresh id
     delete o._labelPos;   // transient render cache — recomputed on draw
     delete o._frameBox;   // transient render cache — recomputed on draw
     if (o.groupId) {
-      if (!groupMap.has(o.groupId)) groupMap.set(o.groupId, `${o.groupId}_p${pasteCount}`);
+      if (!groupMap.has(o.groupId)) groupMap.set(o.groupId, nextGroupId(o.groupId));
       o.groupId = groupMap.get(o.groupId);
     }
     app.env.typeFor(o.kind)?.translate?.(o, off, off);
@@ -898,6 +1008,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F1') { e.preventDefault(); toggleHelpPanel(); return; }
   if (activeEditor || fcfEditor.isOpen()) return; // editor owns the keyboard
   if (e.key === 'F8') { e.preventDefault(); toggleOrtho(); return; }
+  if (e.key === 'F2') { e.preventDefault(); filmstrip.toggle(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
     if (bgApi?.cancelPreview()) { app.requestRender(); return; }
@@ -1101,9 +1212,14 @@ wrap.addEventListener('drop', async (e) => {
   const f = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/') || /\.hei[cf]$/i.test(f.name));
   if (f) { await loadImageInto(scene, f); afterImage(); }
 });
-function afterImage() {
+// opts.name / opts.fromHistory let the recent-history restore path (recent.js)
+// reuse this same "just got a new base image" pipeline without also minting a
+// fresh snip_* filename or mistaking a restore for a brand-new capture.
+function afterImage(opts = {}) {
+  balloonApi?.reset();
   dropHint.classList.add('hidden');
-  document.getElementById('filename').textContent = `snip_${new Date().toISOString().slice(0, 10)}.png`;
+  if (opts.name) { activeFilename = opts.name; filenameDisplay.textContent = activeFilename; }
+  else assignNextSnipFilename();
   // fit image into view
   const s = scene.imageSize, W = canvas.clientWidth, H = canvas.clientHeight;
   const z = Math.min(1, (W - 80) / s.w, (H - 80) / s.h);
@@ -1112,11 +1228,38 @@ function afterImage() {
   app.view.panY = (H - s.h * z) / 2;
   app.ui.setZoom(Math.round(z * 100));
   app.requestRender();
+  // Fold this load into the recent-history timeline: a restore reattaches to
+  // its existing entry (no new autosave needed until it's edited again), any
+  // other load (capture/paste/drop/open) starts a fresh entry.
+  if (opts.fromHistory) recent.noteRestored(opts.fromHistory);
+  else recent.beginNew(activeFilename);
 }
 function currentFilename() {
-  const f = document.getElementById('filename').textContent;
-  return /\.png$/i.test(f) ? f : 'mechmark.png';
+  return activeFilename;
 }
+
+// Shared by every "load a PNG blob as the base image" path (drag-drop, file
+// open, clipboard paste, and — via recent.js — history restore): reset the
+// document, decode the blob (transparently restoring a re-editable scene if
+// the PNG carries MechMark's metadata chunk), then run the common post-load
+// setup. Kept here rather than duplicated inside recent.js so the history
+// module never has to know about view-fitting/filename/balloon-reset details.
+async function loadFromBlob(blob, opts) {
+  scene.reset();
+  await loadImageInto(scene, blob);
+  afterImage(opts);
+  app.requestRender();
+}
+
+// Recent-capture-history manager (state/persistence only — no UI yet). Safe
+// to construct even in the plain-browser build: initRecent() no-ops every
+// method when window.mechmarkHost.recent isn't present.
+const recent = initRecent({ scene, loadFromBlob, getFilename: currentFilename, toast });
+
+// Bottom filmstrip UI over the recent-capture history above — a no-op with
+// the strip left [hidden] in the plain-browser build (recent.available === false).
+const filmstrip = initFilmstrip({ recent, toast });
+filmstrip.refresh();
 
 // start on select
 app.setTool('select');
@@ -1133,7 +1276,7 @@ try {
 } catch { /* localStorage unavailable (e.g. privacy mode) — skip the nudge */ }
 
 // expose for debugging / Electron host integration
-window.mechmark = { app, scene, style };
+window.mechmark = { app, scene, style, recent, filmstrip };
 
 // Electron host bridge: accept captured images (Phase 2/3).
 function dataUrlToBlob(src) {
@@ -1159,11 +1302,22 @@ window.mechmark.loadImage = async (src) => {
   await loadImageInto(scene, blob);
   afterImage();
 };
-window.mechmarkHost?.onCapture?.((dataUrl) => {
+window.mechmarkHost?.onCapture?.(async (dataUrl) => {
+  // The outgoing scene (whatever the user was just annotating) must be saved
+  // to its history entry BEFORE scene.reset() wipes it — otherwise a capture
+  // fired while unsaved edits are still pending would lose them permanently.
+  await recent.flush();
   scene.reset();
   window.mechmark.loadImage(dataUrl).catch((err) => console.error('[mechmark] load capture failed:', err));
 });
 window.mechmarkHost?.onCaptureError?.((msg) => { console.error('[mechmark] capture error:', msg); alert(msg); });
+
+// Belt-and-suspenders autosave flush: beforeunload won't fire when Electron
+// hides the window to the tray (it isn't a real close), so also flush on
+// blur/hidden. All three are cheap no-ops when nothing is dirty.
+window.addEventListener('beforeunload', () => { recent.flush(); });
+window.addEventListener('blur', () => { recent.flush(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) recent.flush(); });
 
 // ===== Capture-hotkey recorder (Electron only) =====
 // Maps a KeyboardEvent to an Electron accelerator string, or null if it isn't a

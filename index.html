@@ -48,6 +48,7 @@
   <symbol id="ic-min" viewBox="0 0 24 24"><path d="M5 12 H19"></path></symbol>
   <symbol id="ic-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"></rect></symbol>
   <symbol id="ic-close" viewBox="0 0 24 24"><path d="M6 6 L18 18 M18 6 L6 18"></path></symbol>
+  <symbol id="ic-chevron" viewBox="0 0 24 24"><path d="M6 9 L12 15 L18 9"></path></symbol>
 </svg>
 
 <div class="app">
@@ -85,6 +86,12 @@
         <div class="step-val" id="val-textSize">15</div>
         <button class="step-btn" data-step="1">+</button>
       </div>
+    </div>
+    <!-- text paragraph alignment: contextual (free-text tool/selection/editor) -->
+    <div class="segmented text-align" id="textAlign" style="display:none" role="group" aria-label="文字對齊">
+      <button class="seg-cell" data-textalign="left" title="靠左對齊" aria-label="靠左對齊"><svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2 H16 M2 6 H11 M2 10 H14 M2 13 H9"/></svg></button>
+      <button class="seg-cell active" data-textalign="center" title="置中對齊" aria-label="置中對齊"><svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2 H16 M4.5 6 H13.5 M3 10 H15 M5 13 H13"/></svg></button>
+      <button class="seg-cell" data-textalign="right" title="靠右對齊" aria-label="靠右對齊"><svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2 H16 M7 6 H16 M4 10 H16 M9 13 H16"/></svg></button>
     </div>
     <div class="sb-div"></div>
     <!-- colors -->
@@ -143,7 +150,7 @@
    </div>
     <!-- right cluster: pinned outside the scroll area so it's never scrolled off (#1) -->
     <div class="sb-right">
-      <button class="btn-capture" id="btn-capture" title="截圖（隱藏本視窗後框選截圖）" hidden><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-capture"></use></svg>截圖</button>
+      <button class="btn-capture" id="btn-capture" title="截圖（隱藏本視窗後框選截圖）" hidden style="display:none"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-capture"></use></svg>截圖</button>
       <button class="icon-btn" id="btn-open" title="開啟圖檔"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-open"></use></svg></button>
       <input type="file" id="file-open" accept="image/*,.heic,.heif" hidden>
       <button class="icon-btn" id="btn-new" title="開新檔（清空圖片與標註）"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-new"></use></svg></button>
@@ -159,55 +166,68 @@
   <div class="body">
     <div class="rail" id="rail"><!-- tool buttons injected by main.js --></div>
 
-    <div class="canvas-wrap" id="canvas-wrap">
-      <canvas id="canvas"></canvas>
-      <!-- inline number/text editor overlay -->
-      <input type="text" id="inline-input" class="inline-input" hidden>
-      <textarea id="inline-textarea" class="inline-input inline-textarea" hidden></textarea>
-      <!-- structured feature-control-frame editor overlay -->
-      <div id="fcf-editor" class="fcf-editor" hidden></div>
-      <!-- floating background-removal panel (bgremove tool only) -->
-      <div class="bg-panel" id="bg-panel" hidden>
-        <button id="bg-auto">自動去背</button>
-        <label>容差 <input type="range" id="bg-tol" min="4" max="96" value="28"><span id="bg-tol-val">28</span></label>
-        <button id="bg-apply" hidden>套用</button>
-        <button id="bg-cancel" hidden>取消</button>
-      </div>
-      <!-- floating zoom -->
-      <div class="zoom">
-        <button class="zoom-btn" id="zoom-out">−</button>
-        <div class="zoom-val" id="zoom-val">100%</div>
-        <button class="zoom-btn" id="zoom-in">+</button>
-      </div>
-      <!-- drop hint when no image loaded -->
-      <div class="drop-hint" id="drop-hint">
-        <div class="drop-title">貼上、拖曳或開啟截圖開始標註</div>
-        <div class="drop-sub">Ctrl+V 貼上　·　拖曳圖檔到此　·　或直接在空白畫布上標註</div>
-        <button class="drop-open-btn" id="drop-open-btn">開啟圖檔…</button>
-        <!-- quick-start gesture cheatsheet: secondary, doesn't compete with the
-             primary "open a screenshot" message above it -->
-        <div class="drop-quickstart" id="drop-quickstart">
-          <div class="drop-quickstart-row" id="drop-hint-capture" hidden>截圖：<span id="drop-hint-capture-key">Ctrl+Shift+2</span></div>
-          <div class="drop-quickstart-row">平移：滑鼠中鍵拖曳 或 Space+拖曳</div>
-          <div class="drop-quickstart-row">縮放：滾輪</div>
-          <div class="drop-quickstart-row">正交鎖定：F8（Shift 暫時反轉）</div>
+    <div class="stage">
+      <div class="canvas-wrap" id="canvas-wrap">
+        <canvas id="canvas"></canvas>
+        <!-- inline number/text editor overlay -->
+        <input type="text" id="inline-input" class="inline-input" hidden>
+        <textarea id="inline-textarea" class="inline-input inline-textarea" hidden></textarea>
+        <!-- structured feature-control-frame editor overlay -->
+        <div id="fcf-editor" class="fcf-editor" hidden></div>
+        <!-- floating background-removal panel (bgremove tool only) -->
+        <div class="bg-panel" id="bg-panel" hidden>
+          <button id="bg-auto">自動去背</button>
+          <label>容差 <input type="range" id="bg-tol" min="4" max="96" value="28"><span id="bg-tol-val">28</span></label>
+          <button id="bg-apply" hidden>套用</button>
+          <button id="bg-cancel" hidden>取消</button>
         </div>
-      </div>
-      <!-- toast: transient feedback for actions whose trigger may be off-screen
-           or keyboard-driven (copy/save/paste/clear), not tied to a button (#4) -->
-      <div class="toast" id="toast" hidden></div>
-      <!-- keyboard shortcuts / gesture help overlay (F1 or the ? status-bar button) -->
-      <div class="help-overlay" id="help-overlay" hidden>
-        <div class="help-backdrop" id="help-backdrop"></div>
-        <div class="help-panel" role="dialog" aria-label="快捷鍵總覽">
-          <div class="help-panel-head">
-            <div class="help-panel-title">快捷鍵總覽</div>
-            <button class="help-panel-close" id="help-panel-close" title="關閉 (Esc)">
-              <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#ic-close"></use></svg>
-            </button>
+        <!-- floating zoom -->
+        <div class="zoom">
+          <button class="zoom-btn" id="zoom-out">−</button>
+          <div class="zoom-val" id="zoom-val">100%</div>
+          <button class="zoom-btn" id="zoom-in">+</button>
+        </div>
+        <!-- drop hint when no image loaded -->
+        <div class="drop-hint" id="drop-hint">
+          <div class="drop-title">貼上、拖曳或開啟截圖開始標註</div>
+          <div class="drop-sub">Ctrl+V 貼上　·　拖曳圖檔到此　·　或直接在空白畫布上標註</div>
+          <button class="drop-open-btn" id="drop-open-btn">開啟圖檔…</button>
+          <!-- quick-start gesture cheatsheet: secondary, doesn't compete with the
+               primary "open a screenshot" message above it -->
+          <div class="drop-quickstart" id="drop-quickstart">
+            <div class="drop-quickstart-row" id="drop-hint-capture" hidden>截圖：<span id="drop-hint-capture-key">Ctrl+Shift+2</span></div>
+            <div class="drop-quickstart-row">平移：滑鼠中鍵拖曳 或 Space+拖曳</div>
+            <div class="drop-quickstart-row">縮放：滾輪</div>
+            <div class="drop-quickstart-row">正交鎖定：F8（Shift 暫時反轉）</div>
           </div>
-          <div class="help-panel-body" id="help-panel-body"><!-- populated by main.js --></div>
         </div>
+        <!-- toast: transient feedback for actions whose trigger may be off-screen
+             or keyboard-driven (copy/save/paste/clear), not tied to a button (#4) -->
+        <div class="toast" id="toast" hidden></div>
+        <!-- keyboard shortcuts / gesture help overlay (F1 or the ? status-bar button) -->
+        <div class="help-overlay" id="help-overlay" hidden>
+          <div class="help-backdrop" id="help-backdrop"></div>
+          <div class="help-panel" role="dialog" aria-label="快捷鍵總覽">
+            <div class="help-panel-head">
+              <div class="help-panel-title">快捷鍵總覽</div>
+              <button class="help-panel-close" id="help-panel-close" title="關閉 (Esc)">
+                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><use href="#ic-close"></use></svg>
+              </button>
+            </div>
+            <div class="help-panel-body" id="help-panel-body"><!-- populated by main.js --></div>
+          </div>
+        </div>
+      </div>
+      <!-- recent-capture filmstrip (Electron only; hidden in the browser build) -->
+      <div class="filmstrip" id="filmstrip" hidden>
+        <div class="filmstrip-head">
+          <button class="filmstrip-toggle" id="filmstrip-toggle" type="button" aria-expanded="true" title="最近截圖 (F2)">
+            <svg class="filmstrip-caret" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-chevron"></use></svg>
+            最近截圖 <span class="filmstrip-count" id="filmstrip-count">0</span>
+          </button>
+          <button class="filmstrip-menu-btn" id="filmstrip-menu-btn" type="button" title="歷史設定" aria-haspopup="menu" hidden>⋯</button>
+        </div>
+        <div class="filmstrip-track" id="filmstrip-track" role="listbox" aria-label="最近截圖"></div>
       </div>
     </div>
   </div>

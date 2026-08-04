@@ -5,7 +5,10 @@
 // angle (1 dp) + '°'. Construction lines to O are solid (FR-ANG-3).
 
 import { sub, add, scale, norm, dot, dist, angleOf, fromAngle, degOf, lineIntersection } from '../geom.js';
-import { strokePath, drawIsoArrow, arrowLen, drawLabel, measureLabel } from '../draw.js';
+import {
+  strokePath, drawIsoArrow, arrowLen, drawLabel, measureLabel,
+  boundsFromPoints, unionBounds, labelBounds, isoArrowBounds, circularArcBounds,
+} from '../draw.js';
 import * as style from '../style.js';
 
 // Recompute the live geometry of a committed/preview angle object.
@@ -81,11 +84,37 @@ function render(ctx, o, env, { preview = false } = {}) {
 
 export const type = {
   draw(ctx, o, env) { render(ctx, o, env); },
-  bounds(o) {
-    const g = geom(o); const pts = [o.p1, o.p2, o.p3, o.p4];
-    if (g) pts.push(add(g.O, fromAngle(g.a1, o.radius)), add(g.O, fromAngle(g.a1 + g.delta, o.radius)));
-    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
-    return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
+  bounds(o, env = {}) {
+    const g = geom(o), source = boundsFromPoints([o.p1, o.p2, o.p3, o.p4]);
+    if (!g) return source;
+    const lw = o.style.lineWidth || 1, fs = o.style.textSize || 14, r = o.radius;
+    const poly = arcPolyline(g.O, r, g.a1, g.delta);
+    const p1 = poly[0], p2 = poly[poly.length - 1], aLen = arrowLen(lw);
+    const rawArc = circularArcBounds(g.O, r, g.a1, g.delta);
+    const arc = {
+      minX: rawArc.minX - lw / 2, minY: rawArc.minY - lw / 2,
+      maxX: rawArc.maxX + lw / 2, maxY: rawArc.maxY + lw / 2,
+    };
+    const over = env.px ? env.px(7) : 7;
+    const extension = boundsFromPoints([
+      add(p1, scale(norm(sub(p1, g.O)), over)),
+      add(p2, scale(norm(sub(p2, g.O)), over)),
+      g.O,
+    ], lw / 2);
+    const a1 = o.arrowsInside
+      ? angleOf(sub(poly[1], p1))
+      : angleOf(sub(p1, poly[1]));
+    const a2 = o.arrowsInside
+      ? angleOf(sub(poly[poly.length - 2], p2))
+      : angleOf(sub(p2, poly[poly.length - 2]));
+    const midAng = g.a1 + g.delta / 2;
+    const text = o.text || `${g.angleDeg.toFixed(1)}°`;
+    const labelPos = add(g.O, fromAngle(midAng, r + fs * 0.9));
+    return unionBounds(
+      source, arc, extension,
+      isoArrowBounds(p1, a1, aLen), isoArrowBounds(p2, a2, aLen),
+      labelBounds(env.ctx, { pos: labelPos, text, fontSize: fs }),
+    );
   },
   hitTest(o, p, env) {
     for (const h of type.handles(o, env)) if (dist(h, p) <= env.px(7)) return { part: 'handle', id: h.id };

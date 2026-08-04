@@ -3,7 +3,10 @@
 // number auto-prefixed 'Ø'. Double-arrow line through the centre.
 
 import { sub, add, scale, norm, dist, angleOf, fromAngle, circleFrom3Points } from '../geom.js';
-import { strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel, computeDimStage } from '../draw.js';
+import {
+  strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel, computeDimStage,
+  boundsFromPoints, unionBounds, labelBounds, labelMetrics, isoArrowBounds,
+} from '../draw.js';
 import * as style from '../style.js';
 
 function fit(o) { return circleFrom3Points(o.p1, o.p2, o.p3); }
@@ -60,7 +63,38 @@ function render(ctx, o, env, { ghost = false } = {}) {
 
 export const type = {
   draw(ctx, o, env) { render(ctx, o, env); },
-  bounds(o) { const c = fit(o); if (!c) return { minX: o.p1.x, minY: o.p1.y, maxX: o.p1.x, maxY: o.p1.y }; return { minX: c.center.x - c.r, minY: c.center.y - c.r, maxX: c.center.x + c.r, maxY: c.center.y + c.r }; },
+  bounds(o, env = {}) {
+    const c = fit(o);
+    if (!c) return boundsFromPoints([o.p1, o.p2, o.p3]);
+    const lw = o.style.lineWidth || 1, fs = o.style.textSize || 14, aLen = arrowLen(lw);
+    const dir = fromAngle(o.angle, 1);
+    const e1 = add(c.center, scale(dir, -c.r)), e2 = add(c.center, scale(dir, c.r));
+    const text = o.text || 'Ø';
+    const textW = o.text ? labelMetrics(env.ctx, o.text, fs).w : 0;
+    const stage = computeDimStage(2 * c.r, textW, aLen);
+    const fitsInside = stage === 'normal';
+    const outside = !!o.labelPos || !fitsInside;
+    const out = angleOf(sub(e1, e2));
+    const a1 = fitsInside ? (o.arrowsInside ? o.angle : out) : (o.arrowsInside ? out : o.angle);
+    const a2 = fitsInside ? (o.arrowsInside ? out : o.angle) : (o.arrowsInside ? o.angle : out);
+    const labelPos = o.labelPos
+      || (fitsInside ? { ...c.center }
+                     : add(c.center, fromAngle(o.angle, c.r + aLen * 1.3 + textW / 2 + 8)));
+    const parts = [
+      { minX: c.center.x - c.r - lw / 2, minY: c.center.y - c.r - lw / 2,
+        maxX: c.center.x + c.r + lw / 2, maxY: c.center.y + c.r + lw / 2 },
+      boundsFromPoints([arrowBase(e1, a1, aLen), arrowBase(e2, a2, aLen)], lw / 2),
+      isoArrowBounds(e1, a1, aLen), isoArrowBounds(e2, a2, aLen),
+      labelBounds(env.ctx, { pos: labelPos, text, angle: outside ? 0 : o.angle, fontSize: fs }),
+    ];
+    if (outside) {
+      const tip = dist(e1, labelPos) <= dist(e2, labelPos) ? e1 : e2;
+      const d = norm(sub(labelPos, tip));
+      const stop = add(labelPos, scale(d, -(textW / 2 + 5)));
+      if (dist(stop, tip) > 2) parts.push(boundsFromPoints([tip, stop], lw / 2));
+    }
+    return unionBounds(parts);
+  },
   hitTest(o, p, env) {
     for (const h of type.handles(o)) if (dist(h, p) <= env.px(7)) return { part: 'handle', id: h.id };
     if (o._labelPos && dist(o._labelPos, p) <= env.px(14)) return { part: 'label' };

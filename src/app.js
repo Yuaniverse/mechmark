@@ -239,6 +239,9 @@ export class App {
     };
 
     c.addEventListener('pointerdown', (ev) => {
+      // PointerEvent carries the current modifier state.  Keep it authoritative
+      // in case the window was hidden/blurred before the matching keyup arrived.
+      this.shiftDown = ev.shiftKey;
       c.setPointerCapture(ev.pointerId);
       const world = wpt(ev);
       if (this._space || ev.button === 1) { this._panning = { x: ev.clientX, y: ev.clientY, panX: this.view.panX, panY: this.view.panY }; return; }
@@ -251,6 +254,7 @@ export class App {
     c.addEventListener('pointerleave', () => { this._hoverCanvas = false; this.requestRender(); });
 
     c.addEventListener('pointermove', (ev) => {
+      this.shiftDown = ev.shiftKey;
       const world = wpt(ev);
       this.cursor = world;
       this._hoverCanvas = true;
@@ -267,6 +271,7 @@ export class App {
 
     const endPan = () => { this._panning = null; };
     c.addEventListener('pointerup', (ev) => {
+      this.shiftDown = ev.shiftKey;
       if (this._panning) { endPan(); return; }
       if (ev.button !== 0) return;
       this.tool?.onPointerUp?.(wpt(ev), this.env, ev);
@@ -288,6 +293,15 @@ export class App {
     }, { passive: false });
 
     window.addEventListener('resize', () => this._resize());
+    window.addEventListener('blur', () => {
+      // Keyup/pointerup can be lost when Electron hides the window (for
+      // example, while taking a screenshot).  None of these transient input
+      // states may survive focus loss.
+      this.shiftDown = false;
+      this._space = false;
+      this._panning = null;
+      this.requestRender();
+    });
     new ResizeObserver(() => this._resize()).observe(c);
   }
 

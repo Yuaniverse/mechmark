@@ -8,25 +8,57 @@
 // unequal when the points differ in the cross-axis (FR-DIM-4) — correct CAD.
 
 import { sub, add, scale, norm, perp, dot, dist, angleOf, distToSegment, mid } from '../geom.js';
-import { drawDimensionLine, drawExtensionLine, measureLabel, arrowLen } from '../draw.js';
+import {
+  drawDimensionLine, drawExtensionLine, arrowLen, computeDimStage,
+  boundsFromPoints, unionBounds, labelBounds, labelMetrics, isoArrowBounds,
+} from '../draw.js';
 import * as style from '../style.js';
+import { axisSnap, SNAP_CAPTURE_TOL, SNAP_RELEASE_TOL } from '../snap.js';
 
 const GAP = 4, OVER = 7;
-const SNAP = 3; // magnetic snap threshold, in screen px (see type.snapHandle)
 
-// Resolve the two endpoints that sit ON the dimension line.
-function ends(o) {
+function alignedNormal(angle) {
+  return { x: -Math.sin(angle), y: Math.cos(angle) };
+}
+
+// Resolve the two endpoints that sit ON the dimension line.  New aligned
+// dimensions freeze their creation angle and store `level` as the absolute
+// normal coordinate of the line.  Objects saved before that schema have no
+// alignedAngle; keep rendering those with the old relative-offset geometry so
+// merely opening an old document never changes its appearance.
+export function resolveLinearEnds(o) {
   const { a, b, axis, level } = o;
   if (axis === 'horizontal') return { A: { x: a.x, y: level }, B: { x: b.x, y: level } };
   if (axis === 'vertical') return { A: { x: level, y: a.y }, B: { x: level, y: b.y } };
+  if (Number.isFinite(o.alignedAngle)) {
+    const n = alignedNormal(o.alignedAngle);
+    const project = (p) => add(p, scale(n, level - dot(p, n)));
+    return { A: project(a), B: project(b) };
+  }
   const n = perp(norm(sub(b, a)));
   return { A: add(a, scale(n, level)), B: add(b, scale(n, level)) };
 }
 
+const ends = resolveLinearEnds;
+
+// First geometry edit of a legacy aligned object upgrades it without moving
+// the rendered line.  From then on endpoint edits cannot rotate the dimension.
+function freezeAlignedGeometry(o) {
+  if (o.axis !== 'aligned' || Number.isFinite(o.alignedAngle)) return;
+  const d = sub(o.b, o.a);
+  const angle = angleOf(d);
+  const n = alignedNormal(angle);
+  o.alignedAngle = angle;
+  // The legacy normal is zero for a degenerate a==b object.  Preserve its old
+  // (point) geometry by putting the new line through that point.
+  o.level = Math.hypot(d.x, d.y) < 1e-9 ? dot(o.a, n) : dot(o.a, n) + o.level;
+}
+
 // Level (offset) from a cursor position, given the chosen axis.
-function levelFrom(a, b, axis, cur) {
+function levelFrom(a, b, axis, cur, alignedAngle) {
   if (axis === 'horizontal') return cur.y;
   if (axis === 'vertical') return cur.x;
+  if (Number.isFinite(alignedAngle)) return dot(cur, alignedNormal(alignedAngle));
   const n = perp(norm(sub(b, a)));
   return (cur.x - a.x) * n.x + (cur.y - a.y) * n.y; // signed perp distance
 }
@@ -56,18 +88,74 @@ function render(ctx, o, env, { selected = false } = {}) {
 export const type = {
   draw(ctx, o, env) { render(ctx, o, env, { selected: env.isSelected(o.id) }); },
 
-  bounds(o) {
+  bounds(o, env = {}) {
     const { A, B } = ends(o);
-    const xs = [o.a.x, o.b.x, A.x, B.x], ys = [o.a.y, o.b.y, A.y, B.y];
-    // Include the number's box where it actually sits on the (extended) line, so
-    // a number dragged past an end isn't cropped on export.
-    if (o.labelT != null) {
-      const foot = add(A, scale(norm(sub(B, A)), o.labelT));
-      const fs = o.style.textSize || 14;
-      const hw = (String(o.text || '').length * fs * 0.6) / 2 + fs * 0.5;
-      xs.push(foot.x - hw, foot.x + hw); ys.push(foot.y - fs, foot.y + fs);
+    const lw = o.style.lineWidth || 1, fs = o.style.textSize || 14;
+    const aLen = arrowLen(lw), S = dist(A, B), dir = norm(sub(B, A)), ang = angleOf(dir);
+    const text = o.text || '', textW = text ? labelMetrics(env.ctx, text, fs).w : 0;
+    const atA = o.style.dimArrowEnds !== 'one' || (o.arrowEnd || 'b') === 'a';
+    const atB = o.style.dimArrowEnds !== 'one' || (o.arrowEnd || 'b') === 'b';
+    const ext = aLen * 1.5, parts = [];
+
+    // Witness lines include their individual user-adjustable overshoots.
+    for (const [measured, end, over] of [
+      [o.a, A, o.extOver?.a ?? OVER], [o.b, B, o.extOver?.b ?? OVER],
+    ]) {
+      const d = norm(sub(end, measured));
+      parts.push(boundsFromPoints([
+        add(measured, scale(d, GAP)), add(end, scale(d, over)),
+      ], lw / 2));
     }
-    return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
+
+    let lineStart, lineEnd, labelPos;
+    const arrowParts = [];
+    if (o.labelT != null) {
+      const t = o.labelT;
+      labelPos = add(A, scale(dir, t));
+      if (S >= 2 * aLen + 4) {
+        const flip = !!o.arrowsInside;
+        const lo = flip && atA ? -ext : 0, hi = flip && atB ? S + ext : S;
+        lineStart = add(A, scale(dir, Math.min(lo, t)));
+        lineEnd = add(A, scale(dir, Math.max(hi, t)));
+        if (flip) {
+          if (atA) arrowParts.push(isoArrowBounds(A, ang, aLen));
+          if (atB) arrowParts.push(isoArrowBounds(B, angleOf(sub(A, B)), aLen));
+        } else {
+          if (atA) arrowParts.push(isoArrowBounds(A, angleOf(sub(A, B)), aLen));
+          if (atB) arrowParts.push(isoArrowBounds(B, ang, aLen));
+        }
+      } else {
+        lineStart = add(A, scale(dir, Math.min(atA ? -ext : 0, t)));
+        lineEnd = add(A, scale(dir, Math.max(atB ? S + ext : S, t)));
+        if (atA) arrowParts.push(isoArrowBounds(A, ang, aLen));
+        if (atB) arrowParts.push(isoArrowBounds(B, angleOf(sub(A, B)), aLen));
+      }
+    } else {
+      const stage = computeDimStage(S, textW, aLen, 6, atA && atB ? 2 : 1);
+      if (stage === 'normal' && !o.arrowsInside) {
+        lineStart = A; lineEnd = B;
+        if (atA) arrowParts.push(isoArrowBounds(A, angleOf(sub(A, B)), aLen));
+        if (atB) arrowParts.push(isoArrowBounds(B, ang, aLen));
+      } else {
+        lineStart = atA ? add(A, scale(dir, -ext)) : A;
+        const numGap = aLen * 0.3 + 4;
+        lineEnd = stage === 'degrade2'
+          ? add(B, scale(dir, ext + numGap + textW + 2))
+          : (atB ? add(B, scale(dir, ext)) : B);
+        if (atA) arrowParts.push(isoArrowBounds(A, ang, aLen));
+        if (atB) arrowParts.push(isoArrowBounds(B, angleOf(sub(A, B)), aLen));
+      }
+      labelPos = stage === 'degrade2'
+        ? add(B, scale(dir, ext + aLen * 0.3 + 4 + textW / 2))
+        : scale(add(A, B), 0.5);
+    }
+
+    parts.push(boundsFromPoints([lineStart, lineEnd], lw / 2), arrowParts);
+    if (text) parts.push(labelBounds(env.ctx, { pos: labelPos, text, angle: ang, fontSize: fs }));
+    // Measured points are retained as a conservative document-content bound,
+    // matching the previous behaviour even when a witness gap hides the point.
+    parts.push(boundsFromPoints([o.a, o.b]));
+    return unionBounds(parts);
   },
 
   hitTest(o, p, env) {
@@ -96,17 +184,18 @@ export const type = {
   },
 
   moveHandle(o, id, p, env) {
+    freezeAlignedGeometry(o);
     // Keep the axis the dimension was created with — dragging an endpoint moves
     // the measured point but must NOT re-pick horizontal/vertical (that made the
     // dimension line flip axes mid-drag). Axis is only chosen at creation time.
     if (id === 'a') { o.a = { ...p }; }
     else if (id === 'b') { o.b = { ...p }; }
-    else if (id === 'mid') { o.level = levelFrom(o.a, o.b, o.axis, p); }
+    else if (id === 'mid') { o.level = levelFrom(o.a, o.b, o.axis, p, o.alignedAngle); }
     else if (id === 'label') {
       // Drag the number → the whole dimension follows it: across the axis moves
       // the dimension line (level), along the axis sets where the number sits on
       // it (labelT). The number therefore stays ON the line — no separate leader.
-      o.level = levelFrom(o.a, o.b, o.axis, p);
+      o.level = levelFrom(o.a, o.b, o.axis, p, o.alignedAngle);
       const { A, B } = ends(o);
       o.labelT = dot(sub(p, A), norm(sub(B, A)));
     }
@@ -122,58 +211,69 @@ export const type = {
   },
 
   // Magnetic snap while dragging (called by select.js before moveHandle, unless
-  // Alt is held). Returns { p, guides }: p is the snapped world point (== input
-  // when nothing snaps); guides are world segments to highlight the alignment.
+  // Alt is held). Returns { p, guides, sticky }: p is the snapped world point
+  // (== input when nothing snaps); guides are world segments to highlight the
+  // alignment; sticky is the new hysteresis state, round-tripped by the caller
+  // via the 5th argument on the next call (undefined/null == { x: null, y:
+  // null }, i.e. nothing currently snapped). Capture/release use the shared
+  // asymmetric thresholds from snap.js (easy to fall into, harder to fall out
+  // of — see snap.js's own comment) rather than a single symmetric radius.
   //  - mid / label → snap the dimension-line LEVEL to another same-axis dim, so
   //    the lines stay collinear (chain alignment).
   //  - a / b       → snap the measured point's x/y to another dim's endpoint, so
   //    extension lines line up.
-  snapHandle(o, id, p, env) {
-    const tol = env.px(SNAP);
+  snapHandle(o, id, p, env, sticky) {
+    const capture = env.px(SNAP_CAPTURE_TOL);
+    const release = env.px(SNAP_RELEASE_TOL);
+    const held = sticky || { x: null, y: null };
     const others = env.scene.objects.filter((o2) => o2.kind === 'linear' && o2.id !== o.id);
     const out = { x: p.x, y: p.y };
     const guides = [];
+    let outSticky = { x: null, y: null };
 
     if ((id === 'mid' || id === 'label') && (o.axis === 'horizontal' || o.axis === 'vertical')) {
       const cur = levelFrom(o.a, o.b, o.axis, p);
-      let best = null, bestD = tol;
-      for (const o2 of others) {
-        if (o2.axis !== o.axis) continue;
-        const d = Math.abs(o2.level - cur);
-        if (d <= bestD) { bestD = d; best = o2; }
-      }
-      if (best) {
-        if (o.axis === 'horizontal') out.y = best.level; else out.x = best.level;
+      const cands = others
+        .filter((o2) => o2.axis === o.axis)
+        .map((o2) => ({ line: o2.level, edge: 'pt', ref: o2, spanOk: true }));
+      const heldAxis = o.axis === 'horizontal' ? held.y : held.x;
+      const snapped = axisSnap(cands, () => cur, heldAxis, capture, release);
+      if (o.axis === 'horizontal') outSticky.y = snapped; else outSticky.x = snapped;
+      if (snapped) {
+        const best = snapped.ref;
+        if (o.axis === 'horizontal') out.y = snapped.line; else out.x = snapped.line;
         // Guide spans the along-axis extent of both dims (+ margin).
-        const eThis = ends({ ...o, level: best.level }), eBest = ends(best);
+        const eThis = ends({ ...o, level: snapped.line }), eBest = ends(best);
         const m = env.px(12);
         if (o.axis === 'horizontal') {
           const xs = [eThis.A.x, eThis.B.x, eBest.A.x, eBest.B.x];
-          guides.push({ a: { x: Math.min(...xs) - m, y: best.level }, b: { x: Math.max(...xs) + m, y: best.level } });
+          guides.push({ a: { x: Math.min(...xs) - m, y: snapped.line }, b: { x: Math.max(...xs) + m, y: snapped.line } });
         } else {
           const ys = [eThis.A.y, eThis.B.y, eBest.A.y, eBest.B.y];
-          guides.push({ a: { x: best.level, y: Math.min(...ys) - m }, b: { x: best.level, y: Math.max(...ys) + m } });
+          guides.push({ a: { x: snapped.line, y: Math.min(...ys) - m }, b: { x: snapped.line, y: Math.max(...ys) + m } });
         }
       }
     } else if (id === 'a' || id === 'b') {
       const cands = [];
       for (const o2 of others) { cands.push(o2.a, o2.b); }
+      const xCands = cands.map((c) => ({ line: c.x, edge: 'pt', ref: c, spanOk: true }));
+      const yCands = cands.map((c) => ({ line: c.y, edge: 'pt', ref: c, spanOk: true }));
       const m = env.px(12);
-      let bx = null, bxD = tol, by = null, byD = tol;
-      for (const c of cands) {
-        const dx = Math.abs(c.x - p.x); if (dx <= bxD) { bxD = dx; bx = c; }
-        const dy = Math.abs(c.y - p.y); if (dy <= byD) { byD = dy; by = c; }
+      const nx = axisSnap(xCands, () => p.x, held.x, capture, release);
+      const ny = axisSnap(yCands, () => p.y, held.y, capture, release);
+      outSticky.x = nx; outSticky.y = ny;
+      if (nx) {
+        const bx = nx.ref;
+        out.x = nx.line;
+        guides.push({ a: { x: nx.line, y: Math.min(bx.y, p.y) - m }, b: { x: nx.line, y: Math.max(bx.y, p.y) + m } });
       }
-      if (bx) {
-        out.x = bx.x;
-        guides.push({ a: { x: bx.x, y: Math.min(bx.y, p.y) - m }, b: { x: bx.x, y: Math.max(bx.y, p.y) + m } });
-      }
-      if (by) {
-        out.y = by.y;
-        guides.push({ a: { x: Math.min(by.x, p.x) - m, y: by.y }, b: { x: Math.max(by.x, p.x) + m, y: by.y } });
+      if (ny) {
+        const by = ny.ref;
+        out.y = ny.line;
+        guides.push({ a: { x: Math.min(by.x, p.x) - m, y: ny.line }, b: { x: Math.max(by.x, p.x) + m, y: ny.line } });
       }
     }
-    return { p: out, guides };
+    return { p: out, guides, sticky: outSticky };
   },
 
   // double-click a witness handle resets it to auto (FR-DIM-5)
@@ -185,10 +285,15 @@ export const type = {
   },
 
   translate(o, dx, dy) {
+    freezeAlignedGeometry(o);
     o.a = { x: o.a.x + dx, y: o.a.y + dy };
     o.b = { x: o.b.x + dx, y: o.b.y + dy };
     if (o.axis === 'horizontal') o.level += dy;
     else if (o.axis === 'vertical') o.level += dx;
+    else if (Number.isFinite(o.alignedAngle)) {
+      const n = alignedNormal(o.alignedAngle);
+      o.level += dx * n.x + dy * n.y;
+    }
     // labelT is an offset ALONG the axis from end a; a (and the line) translate
     // together, so it needs no adjustment here.
   },
@@ -211,7 +316,10 @@ const reset = () => { st = null; };
 // outward from a shared origin — now lives entirely in tools/baseline.js as
 // its own tool; it no longer shares this state machine.)
 const seedChain = (obj) => {
-  st = { stage: 'chain', a: { ...obj.b }, axis: obj.axis, level: obj.level };
+  st = {
+    stage: 'chain', a: { ...obj.b }, axis: obj.axis, level: obj.level,
+    ...(Number.isFinite(obj.alignedAngle) ? { alignedAngle: obj.alignedAngle } : {}),
+  };
 };
 
 function openInput(env, obj, onDone) {
@@ -238,13 +346,14 @@ export const tool = {
     if (st.stage === 1) {
       st.b = { ...p };
       st.axis = chooseAxis(st.a, st.b, env.orthoLock);
-      st.level = levelFrom(st.a, st.b, st.axis, p);
+      if (st.axis === 'aligned') st.alignedAngle = angleOf(sub(st.b, st.a));
+      st.level = levelFrom(st.a, st.b, st.axis, p, st.alignedAngle);
       st._cur = { ...p }; // fallback cursor for Tab-cycling before any pointer move
       st.stage = 2;
       return;
     }
     if (st.stage === 2) {
-      st.level = levelFrom(st.a, st.b, st.axis, p);
+      st.level = levelFrom(st.a, st.b, st.axis, p, st.alignedAngle);
       const obj = makeObj(st); // lock → open inline number input (FR-DIM-1)
       st.stage = 3;
       openInput(env, obj, () => { tool.mode !== 'single' ? seedChain(obj) : reset(); });
@@ -253,7 +362,7 @@ export const tool = {
   onPointerMove(p, env) {
     if (!st) return;
     if (st.stage === 1) st._preview = { ...p };
-    else if (st.stage === 2) { st._cur = { ...p }; st.level = levelFrom(st.a, st.b, st.axis, p); }
+    else if (st.stage === 2) { st._cur = { ...p }; st.level = levelFrom(st.a, st.b, st.axis, p, st.alignedAngle); }
     else if (st.stage === 'chain') st.b = { ...p };
   },
   onKeyDown(ev) {
@@ -266,6 +375,7 @@ export const tool = {
       ev.preventDefault();
       const order = ['horizontal', 'vertical'];
       st.axis = order[(order.indexOf(st.axis) + 1) % order.length];
+      delete st.alignedAngle;
       st.level = levelFrom(st.a, st.b, st.axis, st._cur || st.b);
       return true;
     }
@@ -290,6 +400,7 @@ function makeObj(st) {
   return {
     kind: 'linear', style: style.snapshot(true),
     a: { ...st.a }, b: { ...st.b }, axis: st.axis, level: st.level,
+    ...(st.axis === 'aligned' && Number.isFinite(st.alignedAngle) ? { alignedAngle: st.alignedAngle } : {}),
     text: '', extOver: null, labelT: null, arrowEnd: 'b',
   };
 }

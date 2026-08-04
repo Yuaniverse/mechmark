@@ -199,6 +199,13 @@ export const tool = {
 export const api = {
   next: (scene) => nextNumber(scene),
   parseNumber: (txt) => parseNum(txt),
+  // A newly opened document starts a new numbering session. Existing balloons
+  // in a restored editable PNG still remain authoritative because nextNumber()
+  // derives its fallback from the live scene when this state is empty.
+  reset() {
+    freed.clear();
+    lastPlaced = 0;
+  },
   // Call once a balloon's number is actually committed (placed, confirmed
   // edit, or pasted) so the next auto-number continues from it.
   noteCommitted(n) {

@@ -8,8 +8,7 @@ import { snapTranslate, drawGuides } from '../snap.js';
 import balloon from './balloon.js';
 
 let drag = null;     // { kind:'move'|'handle'|'marquee', ... }
-let last = null;     // last world point
-const reset = () => { drag = null; last = null; };
+const reset = () => { drag = null; };
 
 // Objects tagged with the same `groupId` (e.g. a baseline run's edge + its
 // stacked dimension segments — see tools/baseline.js) act as one unit for
@@ -39,7 +38,6 @@ export const tool = {
   reset,
 
   onPointerDown(p, env, ev) {
-    last = { ...p };
     const hit = env.hitTest(p);
     if (hit && hit.part === 'handle') {
       // Endpoint/measurement handles (a, b, extA…) only drag once the object is
@@ -56,7 +54,7 @@ export const tool = {
           const grouped = (hit.id === 'mid' || hit.id === 'label') && hit.obj.groupId && !ev.altKey;
           env.selection.set(grouped ? groupIds(env, hit.obj) : [hit.obj.id]);
         }
-        drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false };
+        drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false, sticky: { x: null, y: null } };
         return;
       }
     }
@@ -75,7 +73,21 @@ export const tool = {
         const grouped = hit.obj.groupId && !ev.altKey;
         env.selection.set(grouped ? groupIds(env, hit.obj) : [hit.obj.id]);
       }
-      drag = { kind: 'move', committed: false };
+      // Snapshot the drag's origin ONCE, at pointer-down: the whole-selection
+      // magnetic snap below must judge distance from this fixed start point/
+      // box, not from the previous frame's (already-snapped) position — else
+      // a slow drag re-evaluates "am I within tolerance" every single frame
+      // against a bounds that snap already pulled back to the line, and the
+      // per-frame delta it has to escape with shrinks to ~0 forever (the
+      // object gets stuck magnetically pinned). See bug writeup: FR select
+      // whole-move snap escape.
+      drag = {
+        kind: 'move', committed: false,
+        startWorld: { ...p },
+        startBounds: selectionBounds(env.selection.list(), env),
+        applied: { x: 0, y: 0 },
+        sticky: { x: null, y: null },
+      };
       return;
     }
     if (!ev.shiftKey) env.selection.clear();
@@ -85,28 +97,39 @@ export const tool = {
   onPointerMove(p, env, ev) {
     if (!drag) return;
     if (drag.kind === 'marquee') { drag.cur = { ...p }; return; }
-    let dx = p.x - last.x, dy = p.y - last.y;
-    last = { ...p };
     if (!drag.committed) { env.scene.commit(); drag.committed = true; }
     if (drag.kind === 'handle') {
-      const t = env.typeFor(drag.obj.kind);
       // Magnetic snap to align with sibling dimensions (Alt held = off).
+      // Sticky state round-trips through drag.sticky so repeated snapHandle
+      // calls get hysteresis (capture/release) instead of re-judging capture
+      // radius every frame. Not every type's snapHandle returns a sticky yet
+      // (e.g. this is being added to linear.js separately), so only adopt it
+      // when present rather than assuming the shape.
+      const t = env.typeFor(drag.obj.kind);
       if (!ev?.altKey && t.snapHandle) {
-        const r = t.snapHandle(drag.obj, drag.id, p, env);
+        const r = t.snapHandle(drag.obj, drag.id, p, env, drag.sticky);
         p = r.p; drag.guides = r.guides;
-      } else { drag.guides = null; }
+        if (r.sticky) drag.sticky = r.sticky;
+      } else { drag.guides = null; drag.sticky = { x: null, y: null }; }
       t.moveHandle?.(drag.obj, drag.id, p, env);
     } else {
       const ids = env.selection.list();
+      // Whole-selection translate: always measure the CUMULATIVE offset from
+      // the fixed drag-start point/box (not a per-frame delta off the
+      // previous, possibly-already-snapped position — see the note in
+      // onPointerDown for why that traps the drag on a snap line), then only
+      // apply the incremental step needed to reach that target this frame.
+      const totalDx = p.x - drag.startWorld.x, totalDy = p.y - drag.startWorld.y;
+      let targetDx = totalDx, targetDy = totalDy;
       // Magnetic edge/center snap for the whole dragged selection (Alt held =
-      // off), same convention as the handle-drag snap above.
-      if (!ev?.altKey) {
-        const bounds = selectionBounds(ids, env);
-        if (bounds) {
-          const r = snapTranslate(bounds, dx, dy, env, { excludeIds: env.selection.ids });
-          dx = r.dx; dy = r.dy; drag.guides = r.guides;
-        }
-      } else { drag.guides = null; }
+      // off), same convention as the handle-drag snap above. Sticky state
+      // round-trips through drag.sticky for capture/release hysteresis.
+      if (!ev?.altKey && drag.startBounds) {
+        const r = snapTranslate(drag.startBounds, totalDx, totalDy, env, { excludeIds: env.selection.ids, sticky: drag.sticky });
+        targetDx = r.dx; targetDy = r.dy; drag.guides = r.guides; drag.sticky = r.sticky;
+      } else { drag.guides = null; drag.sticky = { x: null, y: null }; }
+      const dx = targetDx - drag.applied.x, dy = targetDy - drag.applied.y;
+      drag.applied.x = targetDx; drag.applied.y = targetDy;
       for (const id of ids) {
         const o = env.scene.byId(id);
         env.typeFor(o.kind).translate?.(o, dx, dy);
@@ -140,18 +163,27 @@ export const tool = {
     if (t.beginEdit) { t.beginEdit(hit.obj, env); return; }
     const ed = t.editText?.(hit.obj);
     if (!ed) return;
-    env.scene.commit();
+    const initial = ed.get();
     env.beginTextInput({
       worldPos: ed.pos() || p, fontSize: hit.obj.style.textSize, color: hit.obj.style.color,
       anchor: hit.obj.kind === 'text' ? 'top' : 'center', angle: ed.angle || 0,
-      multiline: hit.obj.kind === 'leader' || hit.obj.kind === 'text', initial: ed.get(),
+      multiline: hit.obj.kind === 'leader' || hit.obj.kind === 'text', initial,
       onCommit: (text) => {
         const t = text.trim();
         // Empty edits would orphan the object: a text mark renders nothing (just
         // a tiny invisible pad) and a balloon loses its number. Delete the empty
         // text; keep a balloon's prior number rather than blanking it.
-        if (t === '' && hit.obj.kind === 'text') { env.scene.remove(hit.obj.id); env.requestRender(); return; }
+        if (t === '' && hit.obj.kind === 'text') {
+          env.scene.commit();
+          env.scene.remove(hit.obj.id);
+          env.requestRender();
+          return;
+        }
         if (t === '' && hit.obj.kind === 'balloon') { env.requestRender(); return; }
+        // Opening/closing an editor without a real change must not add history
+        // or clear a pending Redo branch.
+        if (text === initial) { env.requestRender(); return; }
+        env.scene.commit();
         ed.set(text);
         // Manual renumbering is allowed to collide (unlike auto-number) — just
         // surface it so the mistake doesn't go unnoticed, and keep lastPlaced

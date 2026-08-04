@@ -7,6 +7,7 @@ import { dirname, join, normalize, sep } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as ocr from './ocr.js';
+import * as recentStore from './recent-store.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Repo root is the parent of electron/. All app:// URLs resolve under here.
@@ -230,18 +231,28 @@ function hardenNavigation(win) {
 const DEFAULT_HOTKEY = 'Control+Shift+2';
 let captureHotkey = DEFAULT_HOTKEY;
 let startOnBoot = false; // launch MechMark at login (minimized to tray)
+let recentLimit = 20; // max non-pinned "recent screenshot" entries kept; clamped 1..100
 function settingsPath() { return join(app.getPath('userData'), 'settings.json'); }
 function loadSettings() {
   try {
     const s = JSON.parse(readFileSync(settingsPath(), 'utf8'));
     if (s && typeof s.captureHotkey === 'string' && s.captureHotkey) captureHotkey = s.captureHotkey;
     if (s && typeof s.startOnBoot === 'boolean') startOnBoot = s.startOnBoot;
+    if (s && typeof s.recentLimit === 'number' && Number.isFinite(s.recentLimit)) {
+      recentLimit = Math.min(100, Math.max(1, Math.round(s.recentLimit)));
+    }
   } catch { /* no settings file yet — use the default */ }
 }
 function saveSettings() {
-  try { writeFileSync(settingsPath(), JSON.stringify({ captureHotkey, startOnBoot }, null, 2)); }
+  try { writeFileSync(settingsPath(), JSON.stringify({ captureHotkey, startOnBoot, recentLimit }, null, 2)); }
   catch (err) { console.error('[mechmark] could not save settings:', err); }
 }
+
+// ---- Recent screenshot history (Electron storage layer) ----
+// Storage/pruning logic lives in recent-store.js so it can be exercised by a
+// plain Node test harness (dev/recent-store-harness/) without Electron; this
+// just resolves the directory those functions operate on.
+function recentDir() { return join(app.getPath('userData'), 'recent'); }
 
 // The `--hidden` arg makes the boot launch start straight into the tray.
 // IMPORTANT (Windows): the SAME path+args must be passed to BOTH
@@ -534,6 +545,84 @@ app.whenReady().then(() => {
     } catch (err) {
       console.error('[mechmark] clipboard:read-image failed:', err);
       return null;
+    }
+  });
+
+  // ---- Recent screenshot history (renderer-facing IPC surface) ----
+  // Every handler here is fully wrapped in try/catch: an exception escaping
+  // an ipcMain.handle callback rejects the renderer's invoke() promise, and
+  // history-panel code shouldn't have to special-case "IPC threw" separately
+  // from "operation failed" — both come back as { ok:false, error }.
+
+  // Metadata only (no pixel bytes), so the history panel can list entries
+  // without paying for every thumbnail up front.
+  ipcMain.handle('mechmark:recent-list', () => {
+    try {
+      const idx = recentStore.loadRecentIndex(recentDir());
+      return { ok: true, entries: idx.entries };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  ipcMain.handle('mechmark:recent-thumb', (_e, id) => {
+    try {
+      return recentStore.readRecentThumb(recentDir(), id);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  // which:'orig' reads the pristine capture-time PNG, falling back to the
+  // (possibly edited) main PNG if no .orig.png was ever written for this
+  // entry (e.g. an index rebuilt by rebuildRecentIndex() has no orig record).
+  ipcMain.handle('mechmark:recent-read', (_e, id, which) => {
+    try {
+      return recentStore.readRecentFile(recentDir(), id, which);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  ipcMain.handle('mechmark:recent-save', (_e, payload) => {
+    try {
+      return recentStore.saveRecentEntry(recentDir(), payload, recentLimit);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  ipcMain.handle('mechmark:recent-remove', (_e, id) => {
+    try {
+      return recentStore.removeRecentEntry(recentDir(), id);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  ipcMain.handle('mechmark:recent-set-pinned', (_e, id, pinned) => {
+    try {
+      return recentStore.setRecentPinned(recentDir(), id, pinned);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  });
+
+  // Kept-count setting (filmstrip's own "..." menu). Reading is a plain
+  // number, not wrapped in { ok } — mirrors getHotkey()/getStartOnBoot()'s
+  // "reflect current in-memory state" shape rather than the file-op handlers
+  // above. Setting still clamps 1..100 exactly like loadSettings() does, so a
+  // stray large/negative value from the renderer can never desync from what
+  // pruneRecent() itself would clamp anyway.
+  ipcMain.handle('mechmark:recent-get-limit', () => recentLimit);
+
+  ipcMain.handle('mechmark:recent-set-limit', (_e, n) => {
+    try {
+      recentLimit = Math.min(100, Math.max(1, Math.round(Number(n) || 20)));
+      saveSettings();
+      return { ok: true, limit: recentLimit };
+    } catch (err) {
+      return { ok: false, error: String(err) };
     }
   });
 

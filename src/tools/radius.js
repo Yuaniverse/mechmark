@@ -3,7 +3,10 @@
 // angle → click locks → number auto-prefixed 'R'. Fit points stay draggable.
 
 import { sub, add, scale, norm, dist, angleOf, fromAngle, circleFrom3Points } from '../geom.js';
-import { strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel } from '../draw.js';
+import {
+  strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel,
+  boundsFromPoints, unionBounds, labelBounds, labelMetrics, isoArrowBounds,
+} from '../draw.js';
 import * as style from '../style.js';
 
 function fit(o) { return circleFrom3Points(o.p1, o.p2, o.p3); }
@@ -51,7 +54,37 @@ function render(ctx, o, env, { ghost = false } = {}) {
 
 export const type = {
   draw(ctx, o, env) { render(ctx, o, env); },
-  bounds(o) { const c = fit(o); if (!c) return { minX: o.p1.x, minY: o.p1.y, maxX: o.p1.x, maxY: o.p1.y }; return { minX: c.center.x - c.r, minY: c.center.y - c.r, maxX: c.center.x + c.r, maxY: c.center.y + c.r }; },
+  bounds(o, env = {}) {
+    const c = fit(o);
+    if (!c) return boundsFromPoints([o.p1, o.p2, o.p3]);
+    const lw = o.style.lineWidth || 1, fs = o.style.textSize || 14, aLen = arrowLen(lw);
+    const arc = add(c.center, fromAngle(o.angle, c.r));
+    const text = o.text || 'R';
+    // Preserve render's historical empty-text placement rule (empty uses zero
+    // for fitting even though the visible fallback is "R").
+    const textW = o.text ? labelMetrics(env.ctx, o.text, fs).w : 0;
+    const fits = c.r > textW + aLen * 1.5;
+    const outside = !!o.labelPos || !fits;
+    const labelPos = o.labelPos
+      || (fits ? add(c.center, fromAngle(o.angle, c.r * 0.55))
+               : add(c.center, fromAngle(o.angle, c.r + aLen * 1.4 + textW / 2 + 6)));
+    const parts = [
+      // Retain the fitted-circle bound from the old implementation. Although
+      // the committed radius doesn't stroke the whole circle, its source
+      // geometry remains document content and this is safely conservative.
+      { minX: c.center.x - c.r - lw / 2, minY: c.center.y - c.r - lw / 2,
+        maxX: c.center.x + c.r + lw / 2, maxY: c.center.y + c.r + lw / 2 },
+      isoArrowBounds(arc, o.angle, aLen),
+      labelBounds(env.ctx, { pos: labelPos, text, angle: outside ? 0 : o.angle, fontSize: fs }),
+    ];
+    if (c.r > aLen) parts.push(boundsFromPoints([c.center, arrowBase(arc, o.angle, aLen)], lw / 2));
+    if (outside) {
+      const d = norm(sub(labelPos, arc));
+      const stop = add(labelPos, scale(d, -(textW / 2 + 5)));
+      if (dist(stop, arc) > 2) parts.push(boundsFromPoints([arc, stop], lw / 2));
+    }
+    return unionBounds(parts);
+  },
   hitTest(o, p, env) {
     for (const h of type.handles(o)) if (dist(h, p) <= env.px(7)) return { part: 'handle', id: h.id };
     if (o._labelPos && dist(o._labelPos, p) <= env.px(14)) return { part: 'label' };
