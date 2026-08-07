@@ -21,6 +21,7 @@ export function ensureIdCounterAbove(objects) {
 export class Scene {
   constructor() {
     this.objects = [];
+    this._objectsById = new Map();
     this.baseImage = null;   // HTMLImage/Canvas of the captured screenshot
     this.imageSize = null;   // { w, h } in world px
     this.imageHasAlpha = false; // true if baseImage carries transparency (background removed)
@@ -38,8 +39,17 @@ export class Scene {
   // Snapshot = object list (serialised) + base image (by reference) + its size,
   // so undo/redo also restores the captured screenshot — not just annotations.
   _snapshot() { return { objs: JSON.stringify(this.objects), image: this.baseImage, size: this.imageSize, alpha: this.imageHasAlpha }; }
+  _reindexObjects() {
+    this._objectsById = new Map();
+    for (const obj of this.objects) {
+      // Preserve Array.find()'s historical first-match behaviour if malformed
+      // imported data contains duplicate ids. Normal scenes use unique ids.
+      if (!this._objectsById.has(obj.id)) this._objectsById.set(obj.id, obj);
+    }
+  }
   _restore(snap) {
     this.objects = JSON.parse(snap.objs);
+    this._reindexObjects();
     this.baseImage = snap.image;
     this.imageSize = snap.size;
     this.imageHasAlpha = !!snap.alpha;
@@ -61,6 +71,7 @@ export class Scene {
   add(obj) {
     if (!obj.id) obj.id = nextId();
     this.objects.push(obj);
+    if (!this._objectsById.has(obj.id)) this._objectsById.set(obj.id, obj);
     this._emit();
     return obj;
   }
@@ -68,10 +79,11 @@ export class Scene {
   remove(ids) {
     const set = new Set(Array.isArray(ids) ? ids : [ids]);
     this.objects = this.objects.filter((o) => !set.has(o.id));
+    for (const id of set) this._objectsById.delete(id);
     this._emit();
   }
 
-  byId(id) { return this.objects.find((o) => o.id === id); }
+  byId(id) { return this._objectsById.get(id); }
 
   undo() {
     if (!this._undo.length) return;
@@ -87,6 +99,7 @@ export class Scene {
 
   reset() {
     this.objects = [];
+    this._objectsById.clear();
     this._undo = [];
     this._redo = [];
     this._emit();
@@ -105,6 +118,7 @@ export class Scene {
   // behaviour where loading new content isn't itself an undoable step.
   setObjects(objects) {
     this.objects = objects;
+    this._reindexObjects();
     this._emit();
   }
 }

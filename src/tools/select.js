@@ -95,8 +95,8 @@ export const tool = {
   },
 
   onPointerMove(p, env, ev) {
-    if (!drag) return;
-    if (drag.kind === 'marquee') { drag.cur = { ...p }; return; }
+    if (!drag) return false;
+    if (drag.kind === 'marquee') { drag.cur = { ...p }; return true; }
     if (!drag.committed) { env.scene.commit(); drag.committed = true; }
     if (drag.kind === 'handle') {
       // Magnetic snap to align with sibling dimensions (Alt held = off).
@@ -135,6 +135,7 @@ export const tool = {
         env.typeFor(o.kind).translate?.(o, dx, dy);
       }
     }
+    return true;
   },
 
   onPointerUp(p, env) {

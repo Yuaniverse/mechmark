@@ -21,6 +21,12 @@ npm run app        # electron .
 
 # Build a distributable Windows installer / portable exe
 npm run dist       # electron-builder --win
+
+# If the nsis target dies with `spawn EPERM` in computeScriptAndSignUninstaller:
+# endpoint protection (Cortex XDR / Trend Micro on the WNC build machine) is blocking
+# execution of the freshly-compiled uninstaller stub under %LOCALAPPDATA%\Temp.
+# Moving electron-builder's temp dir off that path is enough to get through:
+APP_BUILDER_TMP_DIR="<repo>\.build-tmp" npx electron-builder --win
 ```
 
 No test runner or linter is configured. There is no build step for the web layer — ES modules are served directly from `src/`.

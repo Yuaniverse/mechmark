@@ -145,9 +145,13 @@ export class App {
 
   _resize() {
     const r = this.canvas.getBoundingClientRect();
-    this.dpr = window.devicePixelRatio || 1;
-    this.canvas.width = Math.max(1, Math.round(r.width * this.dpr));
-    this.canvas.height = Math.max(1, Math.round(r.height * this.dpr));
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(r.width * dpr));
+    const height = Math.max(1, Math.round(r.height * dpr));
+    if (this.dpr === dpr && this.canvas.width === width && this.canvas.height === height) return;
+    this.dpr = dpr;
+    this.canvas.width = width;
+    this.canvas.height = height;
     this.requestRender();
   }
 
@@ -265,8 +269,11 @@ export class App {
         this.requestRender();
         return;
       }
-      this.tool?.onPointerMove?.(world, this.env, ev);
-      this.requestRender();
+      // Pointer-move handlers may explicitly return false when the event did
+      // not change visible state. Undefined retains the legacy redraw contract
+      // for every tool that has not opted into this optimisation.
+      const changed = this.tool?.onPointerMove?.(world, this.env, ev);
+      if (changed !== false || this.tool?.drawCursor) this.requestRender();
     });
 
     const endPan = () => { this._panning = null; };

@@ -1143,6 +1143,11 @@ export function prewarmCapture() {
 // re-probes periodically for the lifetime of the app so a hotkey press
 // hours into a session is still hitting a warm pipeline.
 const KEEP_WARM_INTERVAL_MS = 20000;
+// User-facing "截圖預熱" setting (persisted as `capturePrewarm` in main.js's
+// settings.json and pushed here via setKeepWarmEnabled). Default on; when off,
+// no ticker runs at all and the pipeline is allowed to go cold — the first
+// capture after an idle stretch then pays the multi-second cold start again.
+let keepWarmEnabled = true;
 let keepWarmTimer = null;
 let keepWarmProbeInFlight = false;
 let keepWarmTickCount = 0;
@@ -1180,9 +1185,30 @@ function keepWarmTick() {
     .finally(() => { keepWarmProbeInFlight = false; });
 }
 
-/** Start the keep-warm ticker. Idempotent — safe to call multiple times. */
+/**
+ * Enable/disable the whole keep-warm feature (tray "截圖預熱" checkbox).
+ * Off stops the ticker and makes startKeepWarm() a no-op; on (re)starts it.
+ * Deliberately does NOT probe immediately — the caller that flips this back on
+ * (main.js's applyCapturePrewarm) also runs prewarmCapture(), which does a
+ * fuller warm-up than a single keep-warm tick would.
+ */
+export function setKeepWarmEnabled(on) {
+  keepWarmEnabled = !!on;
+  if (!keepWarmEnabled) {
+    stopKeepWarm();
+    console.log('[mechmark][diag] keep-warm disabled by setting');
+    return;
+  }
+  startKeepWarm();
+}
+
+/**
+ * Start the keep-warm ticker. Idempotent — safe to call multiple times.
+ * No-op while the feature is disabled (setKeepWarmEnabled(false)), so the
+ * prewarmCapture() → startKeepWarm() path can stay unconditional.
+ */
 export function startKeepWarm() {
-  if (keepWarmTimer) return;
+  if (keepWarmTimer || !keepWarmEnabled) return;
   console.log(`[mechmark][diag] keep-warm ticker started (every ${KEEP_WARM_INTERVAL_MS}ms)`);
   keepWarmTimer = setInterval(keepWarmTick, KEEP_WARM_INTERVAL_MS);
   // Node's Timeout#unref() lets the interval NOT hold the process open by

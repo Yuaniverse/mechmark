@@ -209,6 +209,13 @@ async function loadCaptureModule() {
 }
 async function triggerCapture(opts) {
   const mod = await loadCaptureModule();
+  // A real capture is the one path that can import capture.js while the
+  // prewarm setting is OFF (startup skipped the import entirely). capture.js
+  // defaults keepWarmEnabled=true, so push the "off" state in before anything
+  // in there gets a chance to start a ticker.
+  if (mod && !capturePrewarm && typeof mod.setKeepWarmEnabled === 'function') {
+    try { mod.setKeepWarmEnabled(false); } catch { /* best-effort */ }
+  }
   if (mod && typeof mod.startCapture === 'function') {
     try { await mod.startCapture(getMainWindow(), opts); }
     catch (err) { console.error('[mechmark] capture failed:', err); }
@@ -232,6 +239,12 @@ const DEFAULT_HOTKEY = 'Control+Shift+2';
 let captureHotkey = DEFAULT_HOTKEY;
 let startOnBoot = false; // launch MechMark at login (minimized to tray)
 let recentLimit = 20; // max non-pinned "recent screenshot" entries kept; clamped 1..100
+// Capture prewarm / keep-warm (tray checkbox). ON by default: capture.js warms
+// Chromium's screen-capture pipeline at startup and re-probes it every 20s so a
+// hotkey press hours into a session still hits a warm pipeline. Turning it off
+// skips the startup prewarm AND stops the ticker — nothing runs in the
+// background, at the cost of a 2-3s cold start on the first capture.
+let capturePrewarm = true;
 function settingsPath() { return join(app.getPath('userData'), 'settings.json'); }
 function loadSettings() {
   try {
@@ -241,11 +254,28 @@ function loadSettings() {
     if (s && typeof s.recentLimit === 'number' && Number.isFinite(s.recentLimit)) {
       recentLimit = Math.min(100, Math.max(1, Math.round(s.recentLimit)));
     }
+    if (s && typeof s.capturePrewarm === 'boolean') capturePrewarm = s.capturePrewarm;
   } catch { /* no settings file yet — use the default */ }
 }
 function saveSettings() {
-  try { writeFileSync(settingsPath(), JSON.stringify({ captureHotkey, startOnBoot, recentLimit }, null, 2)); }
+  try { writeFileSync(settingsPath(), JSON.stringify({ captureHotkey, startOnBoot, recentLimit, capturePrewarm }, null, 2)); }
   catch (err) { console.error('[mechmark] could not save settings:', err); }
+}
+
+// Push the current `capturePrewarm` value into capture.js. Turning it ON also
+// runs the full prewarm sequence (overlay pool + probes) if the module wasn't
+// warmed at startup; turning it OFF when capture.js was never loaded is a no-op
+// — there is no ticker to stop, and importing the module just to disable a
+// feature it isn't running would defeat the point of the setting.
+function applyCapturePrewarm({ prewarmIfOn = false } = {}) {
+  if (!capturePrewarm && !captureModule) return;
+  loadCaptureModule().then((mod) => {
+    if (!mod) return;
+    if (typeof mod.setKeepWarmEnabled === 'function') mod.setKeepWarmEnabled(capturePrewarm);
+    if (capturePrewarm && prewarmIfOn && typeof mod.prewarmCapture === 'function') {
+      try { mod.prewarmCapture(); } catch { /* best-effort */ }
+    }
+  });
 }
 
 // ---- Recent screenshot history (Electron storage layer) ----
@@ -335,6 +365,22 @@ function createTray() {
     { label: '顯示 MechMark', click: () => showMainWindow() },
     { label: '截圖', click: () => triggerCapture() },
     { label: '長截圖', click: () => triggerCapture({ mode: 'scroll' }) },
+    { type: 'separator' },
+    {
+      // Background resource switch: keeps Chromium's capture pipeline warm
+      // (a 1x1 probe every 20s) so the first hotkey press isn't a 2-3s cold
+      // start. `checked` seeds from the loaded setting — createTray() runs
+      // after loadSettings() in app.whenReady().
+      label: '截圖預熱（背景保溫）',
+      type: 'checkbox',
+      checked: capturePrewarm,
+      toolTip: '關閉可省下每 20 秒一次的背景探測，但首次截圖會慢 2-3 秒',
+      click: (item) => {
+        capturePrewarm = !!item.checked;
+        saveSettings();
+        applyCapturePrewarm({ prewarmIfOn: true });
+      },
+    },
     { type: 'separator' },
     {
       label: '結束',
@@ -461,7 +507,14 @@ app.whenReady().then(() => {
   // Prewarm the capture pipeline so the FIRST hotkey press isn't a cold start
   // (dynamic import of capture.js + first overlay-window/ capturer init). Done
   // after the main window has loaded so it never competes with first paint.
+  // Skipped entirely when the tray's 截圖預熱 checkbox is off — that setting
+  // means "use no background resources", so capture.js isn't even imported
+  // until an actual capture needs it.
   mainWindow.webContents.once('did-finish-load', () => {
+    if (!capturePrewarm) {
+      console.log('[mechmark] capture prewarm/keep-warm disabled by setting');
+      return;
+    }
     loadCaptureModule().then((mod) => {
       if (mod && typeof mod.prewarmCapture === 'function') {
         try { mod.prewarmCapture(); } catch { /* best-effort */ }
