@@ -640,10 +640,10 @@ document.getElementById('btn-clear').addEventListener('click', () => {
   app.requestRender();
   toast(`已清除 ${n} 個標註（Ctrl+Z 復原）`);
 });
-document.getElementById('btn-new').addEventListener('click', () => {
-  if (scene.objects.length && !confirm('開新檔會清空目前的圖片與所有標註，確定嗎？')) return;
-  scene.commit();
-  scene.remove(scene.objects.map((o) => o.id));
+// Common tail for "the canvas is now a blank document" — shared by both the
+// Electron (history-backed) and plain-browser (confirm-guarded) branches of
+// btn-new below so the reset-to-blank bookkeeping can't drift between them.
+function resetToBlankDocument() {
   scene.setImage(null, 0, 0);
   balloonApi?.reset();
   app.selection.clear();
@@ -652,6 +652,45 @@ document.getElementById('btn-new').addEventListener('click', () => {
   assignNextSnipFilename();
   dropHint.classList.remove('hidden');
   app.requestRender();
+}
+// Guards against a second click landing mid-flush: recent.flush() is async,
+// and re-entering while it's in flight could race two flush/detach/reset
+// sequences against each other (e.g. the second detach() firing before the
+// first flush() has actually persisted the outgoing scene).
+let newDocBusy = false;
+document.getElementById('btn-new').addEventListener('click', async () => {
+  if (newDocBusy) return;
+  // Blank already — nothing to archive, so don't burn a new snip_* filename
+  // or touch the history for a no-op click.
+  if (!scene.baseImage && !scene.objects.length) return;
+  if (recent.available) {
+    newDocBusy = true;
+    try {
+      // Land the outgoing scene (plus anything still sitting inside the 2s
+      // autosave debounce) in its history entry BEFORE clearing the canvas,
+      // then detach so the entry it was archived under stops tracking the
+      // now-blank canvas — otherwise the very next stroke the user draws
+      // would silently autosave into (and overwrite) that old screenshot's
+      // history entry instead of starting a fresh one on next image load.
+      await recent.flush();
+      recent.detach();
+    } finally {
+      newDocBusy = false;
+    }
+    scene.reset();
+    resetToBlankDocument();
+    toast('已開新檔，前一張留在下方歷史');
+  } else {
+    // Plain-browser build: no history to fall back on, so keep the confirm
+    // guard as the safety net (Ctrl+Z also still works if they don't mean it).
+    // Must check scene.baseImage too, not just scene.objects.length — a bare
+    // screenshot with zero annotations used to fail that check and get
+    // silently discarded with no confirmation and no way back.
+    if ((scene.baseImage || scene.objects.length) && !confirm('開新檔會清空目前的圖片與所有標註，確定嗎？')) return;
+    scene.commit();
+    scene.remove(scene.objects.map((o) => o.id));
+    resetToBlankDocument();
+  }
 });
 // Open an image file via a native picker — the empty-state copy promises this
 // ("貼上、拖曳或開啟截圖"), but until now nothing in the UI actually offered it (#6).

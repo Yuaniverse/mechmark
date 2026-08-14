@@ -184,6 +184,19 @@ export function drawModifierCircle(ctx, letter, cx, cy, size, color, lineWidth) 
   ctx.restore();
 }
 
+// Half-base of the datum triangle as a fraction of its height. Exported so
+// callers can work out how deep the stem must sink to match the triangle's
+// local width (see datumStemSink).
+export const DATUM_TRI_HALF_W = 0.55;
+
+// How far past the apex the stem line must run so the joint reads as one solid
+// shape: the depth at which the triangle is exactly as wide as the stem. Any
+// shallower and the stem's square butt end is wider than the triangle there,
+// leaving a pinched notch on both flanks.
+export function datumStemSink(size, lineWidth) {
+  return Math.min(lineWidth / (2 * DATUM_TRI_HALF_W), size);
+}
+
 // Solid datum triangle (ASME Y14.5): the FLAT BASE sits at `anchor` (touching
 // the feature), straddling it perpendicular to `angle`; the APEX points
 // toward the datum box so the stem line meets the triangle at a single point,
@@ -192,7 +205,7 @@ export function drawDatumTriangle(ctx, anchor, angle, size, color) {
   const dir = fromAngle(angle);
   const apex = { x: anchor.x - dir.x * size, y: anchor.y - dir.y * size };
   const p = perp(dir);
-  const halfW = size * 0.55;
+  const halfW = size * DATUM_TRI_HALF_W;
   const b1 = { x: anchor.x + p.x * halfW, y: anchor.y + p.y * halfW };
   const b2 = { x: anchor.x - p.x * halfW, y: anchor.y - p.y * halfW };
   ctx.save();

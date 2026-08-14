@@ -196,6 +196,23 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
       emitChanged();
     },
 
+    // Detach the live scene from whatever history entry it used to belong to,
+    // without minting a replacement (unlike beginNew(), which detaches and
+    // then immediately persists a new entry). Used when the canvas is cleared
+    // back to a blank document (btn-new "start fresh") rather than replaced
+    // with a new image: the outgoing scene was already flushed to its own
+    // entry by the caller, so leaving currentId pointing at it would mean the
+    // next autosave — once the user starts drawing on the now-blank canvas —
+    // silently overwrites that entry's saved PNG with unrelated new content,
+    // instead of it staying put as a clean, restorable history snapshot. The
+    // next base image load re-attaches naturally via beginNew().
+    detach() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      currentId = null;
+      dirty = false;
+      emitChanged();
+    },
+
     async flush() {
       if (!dirty || !available) return;
       if (timer) { clearTimeout(timer); timer = null; }

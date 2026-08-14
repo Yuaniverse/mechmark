@@ -8,7 +8,7 @@
 
 import { sub, len, scale, angleOf, dist, distToSegment, bboxOf, orthoSnap } from '../geom.js';
 import { strokePath, setFont } from '../draw.js';
-import { drawDatumTriangle } from '../gdt-symbols.js';
+import { drawDatumTriangle, datumStemSink } from '../gdt-symbols.js';
 import * as style from '../style.js';
 
 const LETTERS = 'ABCDEFGHJKLMNPRSTUVWXYZ'; // I, O, Q excluded (ASME Y14.5)
@@ -31,10 +31,14 @@ function render(ctx, o, env, { ghost = false } = {}) {
   const dl = len(d);
   const angle = dl > 1e-6 ? angleOf(d) : -Math.PI / 2;
   const unit = dl > 1e-6 ? scale(d, 1 / dl) : { x: 0, y: -1 };
-  const triBase = { x: o.anchor.x - unit.x * triSize, y: o.anchor.y - unit.y * triSize };
+  // Sink the stem past the apex until the triangle is as wide as the stem,
+  // otherwise the joint pinches into a notch on both flanks (the hidden tip is
+  // covered by the stem, so the silhouette stays a clean triangle).
+  const stemLen = triSize - datumStemSink(triSize, lw);
+  const stemEnd = { x: o.anchor.x - unit.x * stemLen, y: o.anchor.y - unit.y * stemLen };
   ctx.save();
   if (ghost) ctx.globalAlpha = 0.55;
-  strokePath(ctx, [o.box, triBase], { color: col, width: lw });
+  strokePath(ctx, [o.box, stemEnd], { color: col, width: lw });
   drawDatumTriangle(ctx, o.anchor, angle, triSize, col);
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(o.box.x - half, o.box.y - half, boxSide, boxSide);
