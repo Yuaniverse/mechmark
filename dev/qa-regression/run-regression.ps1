@@ -63,5 +63,5 @@ if ($nodeExit -ne 0 -or $uiExit -ne 0) {
   exit 1
 }
 
-Write-Host 'REGRESSION RESULT: PASS (7/7 bugs; Balloon API support check passed)'
+Write-Host 'REGRESSION RESULT: PASS (8/8 cases; Balloon and width-bucket API support checks passed)'
 exit 0

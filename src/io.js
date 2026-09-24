@@ -189,15 +189,37 @@ export function renderToCanvas(scene, { scale, pad = 24 } = {}) {
   return cv;
 }
 
-export async function copyToClipboard(scene) {
-  const cv = renderToCanvas(scene);
+// Resize the final composite so annotation bounds, alpha and original export stay intact.
+export async function sceneToClipboardImage(scene, { ratio = 1 } = {}) {
+  if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 1) throw new Error('無效的縮小比例');
+  const source = renderToCanvas(scene);
+  let cv = source;
+  if (ratio < 1) {
+    cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(source.width * ratio));
+    cv.height = Math.max(1, Math.round(source.height * ratio));
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, cv.width, cv.height);
+  }
+  const width = cv.width, height = cv.height;
   const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
   if (!blob) throw new Error('PNG 產生失敗（圖片可能過大）');
+  return { blob, width, height, ratio };
+}
+
+export async function writeClipboardImage(blob) {
   if (navigator.clipboard && window.ClipboardItem) {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
     return true;
   }
   throw new Error('Clipboard image API unavailable');
+}
+
+export async function copyToClipboard(scene, options) {
+  const { blob } = await sceneToClipboardImage(scene, options);
+  return writeClipboardImage(blob);
 }
 
 // Strip transient underscore-prefixed fields (e.g. _labelPos, _frameBox) from
@@ -348,6 +370,31 @@ function looksLikePng(blob) {
 // metadata is missing/invalid, or the embedded image payload fails to decode
 // — in every one of those cases the caller falls back to the normal
 // plain-image load path untouched.
+// An embedded scene is only restored when every object can actually be used:
+// a registered kind, a style, and geometry whose bounds compute to finite
+// numbers. Anything else falls back to loading the flat PNG pixels, instead of
+// installing objects that would break drawing, export or selection.
+function isRestorableObject(o, boundsEnv) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+  if (typeof o.kind !== 'string' || !o.style || typeof o.style !== 'object') return false;
+  const t = typeFor(o.kind);
+  if (!t) return false;
+  try {
+    const b = t.bounds?.(JSON.parse(JSON.stringify(o)), boundsEnv);
+    if (b && ![b.minX, b.minY, b.maxX, b.maxY].every(Number.isFinite)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function isRestorableScene(parsed) {
+  const size = parsed.imageSize;
+  if (size != null && !(Number.isFinite(size.w) && size.w > 0 && Number.isFinite(size.h) && size.h > 0)) return false;
+  const boundsEnv = { ctx: document.createElement('canvas').getContext('2d'), px: (n) => n, zoom: 1 };
+  return parsed.objects.every((o) => isRestorableObject(o, boundsEnv));
+}
+
 async function tryRestoreScene(scene, blob) {
   if (!looksLikePng(blob)) return { handled: false };
   let bytes;
@@ -357,6 +404,10 @@ async function tryRestoreScene(scene, blob) {
   let parsed;
   try { parsed = JSON.parse(json); } catch { return { handled: false }; }
   if (!parsed || parsed.app !== 'mechmark' || !(parsed.version <= 1) || !Array.isArray(parsed.objects)) {
+    return { handled: false };
+  }
+  if (!isRestorableScene(parsed)) {
+    console.warn('[mechmark] editable PNG scene is invalid; loading the flat image instead');
     return { handled: false };
   }
   const applyObjects = () => {

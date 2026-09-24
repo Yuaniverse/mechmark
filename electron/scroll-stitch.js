@@ -179,9 +179,10 @@
 //    not a general substitute for the strict anchor used everywhere else.
 //
 // Known remaining limitations (accepted trade-offs, not bugs):
-//  - A sticky header/footer that stays fixed while the page scrolls behind it
-//    will get baked into the stitched image repeatedly (we have no notion of
-//    "this row belongs to a fixed layer").
+//  - Fixed chrome touching the TOP/BOTTOM edge is detected on the first real
+//    scroll and separated from the moving content (kept once in assemble()).
+//    A floating sticky element in the MIDDLE of the capture is still just
+//    ordinary page pixels and can therefore repeat.
 //  - Volatility masking can only tolerate an animated region up to half of
 //    the sampled columns (see _refreshVolatilityMasks) — beyond that the
 //    guard deliberately backs off rather than blinding the matcher
@@ -276,6 +277,21 @@
   // only fires when a hint is actually useful rather than on every normal
   // scroll.
   const GATE_STALL_AT = 25;
+
+  // Edge-chrome separation (PowerPoint slide-sorter / sticky app chrome).
+  // A bottom status bar is especially destructive to a tail-anchor matcher:
+  // the last rows never move, so they either look like a zero-height scroll or
+  // become the anchor instead of the document rows immediately above them.
+  // Detect a same-screen-position band only after a substantial central
+  // change proves that a real scroll occurred, then crop that band from every
+  // frame used by the stitcher and composite it once at final assembly.
+  const EDGE_CHROME_MIN_ROWS = 6;
+  const EDGE_CHROME_MAX_FRACTION = 0.35;
+  const EDGE_CHROME_MAX_TOTAL_FRACTION = 0.45;
+  const EDGE_CHROME_SAME_AVG = 2.5;
+  const EDGE_CHROME_CHANGED_AVG = 10;
+  const EDGE_CHROME_BREAK_STREAK = 3;
+  const EDGE_CHROME_MIN_MOTION_FRACTION = 0.12;
 
   // ===== Match-time cursor halo (hover/tooltip-artifact immunity) =====
   // See the file-level comment's "known, exact cursor location" section for
@@ -374,6 +390,30 @@
     y1 = Math.max(0, Math.min(height, Math.round(y1)));
     if (x1 <= x0 || y1 <= y0) return null;
     return { x0, y0, x1, y1 };
+  }
+
+  function cropFrameRows(imageData, top, bottom) {
+    const { data, width, height } = imageData;
+    const y0 = Math.max(0, Math.min(height, Math.trunc(top || 0)));
+    const y1 = Math.max(y0, Math.min(height, height - Math.trunc(bottom || 0)));
+    const rowBytes = width * 4;
+    return {
+      data: data.slice(y0 * rowBytes, y1 * rowBytes),
+      width,
+      height: y1 - y0,
+    };
+  }
+
+  function cropCursorRect(rect, width, rawHeight, top, bottom) {
+    const cr = clampCursorRect(rect, width, rawHeight);
+    if (!cr) return null;
+    const contentH = rawHeight - top - bottom;
+    return clampCursorRect({
+      x: cr.x0,
+      y: cr.y0 - top,
+      w: cr.x1 - cr.x0,
+      h: cr.y1 - cr.y0,
+    }, width, contentH);
   }
 
   // Split `len` sample indices into up to GROUP_COUNT_MAX contiguous groups
@@ -595,6 +635,23 @@
       this._gateSigs = null;
       this._gateCursorRect = null;
       this._gateWaitStreak = 0;
+      this._gateAnimationProbe = null;
+
+      // Fixed top/bottom chrome is learned once, on the first substantial
+      // frame change. `_edgeProbe` keeps the original first view until that
+      // decision can be made. Once locked, every ingest/heal frame is cropped
+      // to moving content; the two fixed pixel strips are retained separately
+      // and added exactly once by assemble(). Direct push() callers keep the
+      // historical behaviour because edge detection belongs to ingest()'s
+      // real capture-stream layer.
+      this._edgeProbe = null;
+      this._edgeChromeLocked = false;
+      this._fixedTop = 0;
+      this._fixedBottom = 0;
+      this._fixedTopPixels = null;
+      this._fixedBottomPixels = null;
+      this._edgeChromeDebug = null;
+      this._edgeFirstMatch = null;
 
       // Open cursor "holes": rows that were appended (or already stitched)
       // while a cursor rect covered them, not yet healed by a later
@@ -705,8 +762,9 @@
       this._uniformInterRowSad = this._sameRowSad / 2;    // rows-are-alike-to-each-other threshold
     }
 
-    get totalHeight() { return this._totalHeight; }
+    get totalHeight() { return this._totalHeight + this._fixedTop + this._fixedBottom; }
     get atCap() { return this._atCap; }
+    get fixedInsets() { return { top: this._fixedTop, bottom: this._fixedBottom }; }
 
     // Per-row lightweight signature: K grayscale samples across the row,
     // avoiding the left focus-ring / right scrollbar margins.
@@ -723,6 +781,192 @@
         sigs[y] = row;
       }
       return sigs;
+    }
+
+    _rawRowDiff(a, b) {
+      let sum = 0;
+      for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+      return sum / Math.max(1, a.length);
+    }
+
+    _detectEdgeChrome(reference, current, opts) {
+      if (!reference || reference.width !== current.width || reference.height !== current.height) return null;
+      const h = current.height;
+      if (h < EDGE_CHROME_MIN_ROWS * 4) return null;
+
+      const a = reference.sigs || this._computeRowSignatures(reference.data, h);
+      const b = this._computeRowSignatures(current.data, h);
+      reference.sigs = a;
+      const diffs = new Float32Array(h);
+      let changedRows = 0;
+      for (let y = 0; y < h; y++) {
+        const d = this._rawRowDiff(a[y], b[y]);
+        diffs[y] = d;
+        if (d >= EDGE_CHROME_CHANGED_AVG) changedRows++;
+      }
+
+      const minMotionRows = Math.max(ANCHOR_ROWS, Math.round(h * EDGE_CHROME_MIN_MOTION_FRACTION));
+      if (changedRows < minMotionRows) return null;
+
+      const maxEdge = Math.floor(h * EDGE_CHROME_MAX_FRACTION);
+      const scanEdge = (fromTop) => {
+        const firstY = fromTop ? 0 : h - 1;
+        if (diffs[firstY] > EDGE_CHROME_SAME_AVG) return 0;
+        let lastSame = -1;
+        let breakStreak = 0;
+        for (let i = 0; i < maxEdge; i++) {
+          const y = fromTop ? i : h - 1 - i;
+          if (diffs[y] <= EDGE_CHROME_SAME_AVG) {
+            lastSame = i;
+            breakStreak = 0;
+          } else {
+            breakStreak++;
+            if (breakStreak >= EDGE_CHROME_BREAK_STREAK) break;
+          }
+        }
+        const n = lastSame + 1;
+        return n >= EDGE_CHROME_MIN_ROWS ? n : 0;
+      };
+
+      // Blank document margins can coincide at two scroll positions. Only
+      // separate bands carrying actual detail; whitespace alone cannot prove
+      // that pixels belong to fixed chrome rather than the document.
+      const detailed = (start, end) => this._countInfoRows(a.slice(start, end)) >= MIN_INFO_ROWS;
+      let top = scanEdge(true);
+      let bottom = scanEdge(false);
+      if (top && !detailed(0, top)) top = 0;
+      if (bottom && !detailed(h - bottom, h)) bottom = 0;
+      if (top === 0 && bottom === 0) return null;
+      if (top + bottom > h * EDGE_CHROME_MAX_TOTAL_FRACTION) return null;
+
+      let centralChanged = 0;
+      for (let y = top; y < h - bottom; y++) if (diffs[y] >= EDGE_CHROME_CHANGED_AVG) centralChanged++;
+      const contentH = h - top - bottom;
+      if (centralChanged < Math.max(ANCHOR_ROWS / 2, Math.round(contentH * 0.08))) return null;
+
+      // An animation or lazy-loaded panel can change the centre while the
+      // edges remain still. Require a real, unambiguous vertical translation
+      // of the remaining content before permanently cropping the session.
+      const refContent = cropFrameRows(reference, top, bottom);
+      const curContent = cropFrameRows(current, top, bottom);
+      const refSigs = a.slice(top, h - bottom);
+      const curSigs = b.slice(top, h - bottom);
+      const refCr = cropCursorRect(reference.cursorRect, this._width, h, top, bottom);
+      const curCr = cropCursorRect(opts && opts.cursorRect, this._width, h, top, bottom);
+      // Check the entire overlap with tight, untrimmed signatures. The
+      // normal matcher intentionally tolerates cursor/animation noise; its
+      // looser threshold can make similar slide thumbnails ambiguous here.
+      // This one-time crop decision needs stronger evidence, including the
+      // distinctive labels outside a short tail anchor.
+      const minOverlap = Math.max(ANCHOR_ROWS, Math.ceil(contentH * 0.3));
+      const translations = [];
+      for (let shift = 1; shift <= contentH - minOverlap; shift++) {
+        const infoRows = [];
+        let valid = true;
+        for (let y = 0; y < contentH - shift; y += 3) {
+          if ((refCr && y + shift >= refCr.y0 && y + shift < refCr.y1)
+            || (curCr && y >= curCr.y0 && y < curCr.y1)) continue;
+          if (this._rawRowDiff(refSigs[y + shift], curSigs[y]) > 0.25) { valid = false; break; }
+          if (this._infoScore(curSigs[y]) > INFO_ROW_THRESHOLD) infoRows.push(y);
+        }
+        if (valid && infoRows.length >= MIN_INFO_ROWS
+          && this._denseVerify(refContent.data, shift, curContent.data, 0,
+            infoRows, this._width, refCr, curCr)) translations.push(shift);
+        if (translations.length > 1) return null;
+      }
+      if (translations.length !== 1) return null;
+      return { top, bottom, changedRows, centralChanged, shift: translations[0], sigs: curSigs };
+    }
+
+    _activateEdgeChrome(reference, top, bottom) {
+      const rawH = reference.height;
+      const content = cropFrameRows(reference, top, bottom);
+      if (content.height <= ANCHOR_ROWS) return false;
+
+      const rowBytes = this._width * 4;
+      this._fixedTop = top;
+      this._fixedBottom = bottom;
+      this._fixedTopPixels = top > 0 ? reference.data.slice(0, top * rowBytes) : null;
+      this._fixedBottomPixels = bottom > 0
+        ? reference.data.slice((rawH - bottom) * rowBytes, rawH * rowBytes)
+        : null;
+
+      const sigs = this._computeRowSignatures(content.data, content.height);
+      const refCr = reference.cursorRect
+        ? cropCursorRect(reference.cursorRect, this._width, rawH, top, bottom)
+        : null;
+
+      // Edge detection deliberately happens before the first successful
+      // growing append. Rebuild the one-frame seed in cropped coordinates so
+      // the fixed footer never becomes an interior chunk or tail anchor.
+      this._chunks = [{ data: content.data.slice(), height: content.height }];
+      this._totalHeight = content.height;
+      this._atCap = false;
+      this._fullSigs = sigs.slice();
+      this._tailSigs = sigs;
+      this._tailPixels = content.data.slice();
+      this._tailCursorRect = refCr;
+      this._lastFrameSigs = sigs;
+      this._lastFrameH = content.height;
+      this._lastCursorRect = refCr;
+      this._tailAligned = true;
+      this._pending = null;
+      this._pendingStrike = 0;
+      this._revisit = null;
+      this._lastAppendRange = null;
+      this._holes = [];
+      if (refCr) {
+        this._holes.push({ stitchedY0: refCr.y0, stitchedY1: refCr.y1, x0: refCr.x0, x1: refCr.x1 });
+      }
+
+      this._gateSigs = sigs;
+      this._gateCursorRect = refCr;
+      this._gateWaitStreak = 0;
+      this._edgeChromeLocked = true;
+      this._edgeProbe = null;
+      this._edgeChromeDebug = { top, bottom, rawHeight: rawH, contentHeight: content.height };
+      return true;
+    }
+
+    _prepareIngestFrame(imageData, opts) {
+      const rawCursor = opts && opts.cursorRect ? opts.cursorRect : null;
+      if (!this._edgeChromeLocked) {
+        if (!this._edgeProbe) {
+          this._edgeProbe = {
+            data: imageData.data.slice(), width: imageData.width, height: imageData.height,
+            cursorRect: rawCursor ? { ...rawCursor } : null, sigs: null,
+          };
+        } else if (this._totalHeight > 0 && this._totalHeight <= this._edgeProbe.height) {
+          const found = this._detectEdgeChrome(this._edgeProbe, imageData, opts);
+          if (found && this._activateEdgeChrome(this._edgeProbe, found.top, found.bottom)) {
+            this._edgeFirstMatch = { shift: found.shift, sigs: found.sigs };
+          }
+        }
+      }
+
+      if (!this._edgeChromeLocked || (this._fixedTop === 0 && this._fixedBottom === 0)) {
+        return { imageData, opts };
+      }
+
+      const { width, height, data } = imageData;
+      const rowBytes = width * 4;
+      if (this._fixedTop > 0 && !this._fixedTopPixels) {
+        this._fixedTopPixels = data.slice(0, this._fixedTop * rowBytes);
+      }
+      if (this._fixedBottom > 0) {
+        this._fixedBottomPixels = data.slice((height - this._fixedBottom) * rowBytes, height * rowBytes);
+      }
+      const cropped = cropFrameRows(imageData, this._fixedTop, this._fixedBottom);
+      const croppedCursorNorm = rawCursor
+        ? cropCursorRect(rawCursor, width, height, this._fixedTop, this._fixedBottom)
+        : null;
+      const croppedCursor = croppedCursorNorm ? {
+        x: croppedCursorNorm.x0,
+        y: croppedCursorNorm.y0,
+        w: croppedCursorNorm.x1 - croppedCursorNorm.x0,
+        h: croppedCursorNorm.y1 - croppedCursorNorm.y0,
+      } : null;
+      return { imageData: cropped, opts: { ...(opts || {}), cursorRect: croppedCursor } };
     }
 
     // Recompute this push's volatility mask from the EWMA state learned by
@@ -1723,8 +1967,9 @@
       let addHeight = height;
       let hitCap = false;
       const startTotal = this._totalHeight;
-      if (this._totalHeight + addHeight > MAX_HEIGHT) {
-        addHeight = MAX_HEIGHT - this._totalHeight;
+      const contentCap = MAX_HEIGHT - this._fixedTop - this._fixedBottom;
+      if (this._totalHeight + addHeight >= contentCap) {
+        addHeight = contentCap - this._totalHeight;
         hitCap = true;
       }
       if (addHeight <= 0) { this._atCap = true; return 'at-cap'; }
@@ -2277,6 +2522,86 @@
       if (this._dbg) this.lastDebug.ghostPatch = { y0: prev.stitchedY0, y1: prev.stitchedY1 }; // [scroll-debug]
     }
 
+    // Splice in the middle of the verified overlap, not at the old bottom.
+    // The fresh frame reveals content behind a bottom-floating widget in
+    // the previous frame. Replacing this overlap retires that older widget
+    // instead of baking one copy into every appended strip. No inpainting:
+    // all replacement pixels come from this aligned, stable capture; the
+    // final still-covered widget remains as captured.
+    _refreshForwardOverlap(frameSigs, data, frameH, width, overlap) {
+      if (!this._tailSigs || this._tailSigs.length !== frameH || overlap <= 0 || overlap >= frameH) return;
+      // A stationary header must not be copied into an interior seam even
+      // if whole-frame chrome separation was blocked by a fixed sidebar.
+      let headerEnd = 0;
+      while (headerEnd < overlap
+        && this._rawRowDiff(this._tailSigs[headerEnd], frameSigs[headerEnd]) <= 0.25) headerEnd++;
+      const start = Math.max(Math.ceil(overlap / 2), headerEnd);
+      if (start >= overlap) return;
+      const base = this._totalHeight - overlap;
+      const cr = this._haloForMatch(this._curCursorRect, frameH, 'overlap-refresh');
+      const copy = (y0, y1, x0, x1) => {
+        if (y1 > y0 && x1 > x0) this._copyIntoStitched(base + y0, base + y1, x0, x1, data, y0, width);
+      };
+      if (!cr || cr.y1 <= start || cr.y0 >= overlap) {
+        copy(start, overlap, 0, width);
+      } else {
+        const y0 = Math.max(start, cr.y0), y1 = Math.min(overlap, cr.y1);
+        copy(start, y0, 0, width);
+        copy(y0, y1, 0, cr.x0);
+        copy(y0, y1, cr.x1, width);
+        copy(y1, overlap, 0, width);
+      }
+      // Relocalization must index the composited output, including any old
+      // clean pixels retained beneath the current cursor, not a raw frame.
+      for (let y = start; y < overlap; y++) {
+        const row = frameSigs[y].slice();
+        if (cr && y >= cr.y0 && y < cr.y1) {
+          const previous = this._fullSigs[base + y];
+          for (let i = 0; i < this._k; i++) {
+            if (this._cols[i] >= cr.x0 && this._cols[i] < cr.x1) row[i] = previous[i];
+          }
+        }
+        this._fullSigs[base + y] = row;
+      }
+      if (this._dbg) this.lastDebug.overlapRefresh = { start: base + start, end: base + overlap };
+    }
+
+    // A fixed floating widget can contaminate the bottom anchor while a
+    // fixed header deceptively passes the reverse search at offset zero.
+    // Recover only when TWO separated interior anchors independently pass
+    // the existing unique-candidate + dense-pixel checks and agree exactly
+    // on the displacement. Conflicting moving anchors veto the recovery;
+    // blank bands and stationary chrome never vote for forward progress.
+    _tryInteriorForwardMatch(frameSigs, data, frameH, width) {
+      const tail = this._tailSigs;
+      if (!tail || tail.length !== frameH || frameH < ANCHOR_ROWS * 4) return null;
+      const A = ANCHOR_ROWS;
+      const aCursor = this._haloForMatch(this._tailCursorRect, frameH, 'interior-a');
+      const bCursor = this._haloForMatch(this._curCursorRect, frameH, 'interior-b');
+      const votes = [];
+      let shift = null;
+      for (const fraction of [0.2, 0.4, 0.6, 0.8]) {
+        const start = Math.round((frameH - A) * fraction);
+        const anchor = tail.slice(start, start + A);
+        const candidate = this._confidentMatch(
+          anchor, frameSigs, frameH, this._tailPixels, () => start,
+          data, s => s, width, start, aCursor, bCursor,
+        );
+        if (!candidate) continue;
+        const delta = start - candidate.bestS;
+        if (delta === 0) continue;
+        if (delta < 0 || delta > frameH * 0.65) return null;
+        if (shift !== null && delta !== shift) return null;
+        shift = delta;
+        votes.push(start);
+      }
+      if (votes.length < 2 || votes.at(-1) - votes[0] < Math.max(A, frameH * 0.15)) return null;
+      if (this._dbg) this.lastDebug.interiorMatch = { shift, anchors: votes };
+      // The append path needs the position of the OLD viewport's bottom,
+      // not the end of an interior anchor. No interior rows are appended.
+      return { bestS: frameH - shift - A, A };
+    }
+
     // Try the main stitched tail (forward, then reverse); on failure, fall
     // through to the pending chain. Called only once we already know this
     // isn't the very first frame of the session and isn't frame-identical
@@ -2285,7 +2610,16 @@
       const anchor = this._buildAnchor();
       let match = null;
       let tailStartY = 0;
-      if (anchor !== 'idle') {
+      const edgeMatch = this._edgeFirstMatch;
+      this._edgeFirstMatch = null;
+      if (edgeMatch && this._framesLookIdentical(edgeMatch.sigs, frameSigs)) {
+        // The fixed-edge probe already proved this exact displacement over
+        // the full overlap. Reuse it only after the frame passes the stable
+        // gate, so similar thumbnails cannot turn that forward move into a
+        // spurious reverse/idle match under the normal looser tolerances.
+        const A = Math.min(ANCHOR_ROWS, frameH - edgeMatch.shift);
+        match = { bestS: frameH - edgeMatch.shift - A, A };
+      } else if (anchor !== 'idle') {
         tailStartY = this._tailSigs.length - anchor.length;
         match = this._confidentMatch(
           anchor, frameSigs, frameH,
@@ -2297,6 +2631,8 @@
           this._haloForMatch(this._curCursorRect, frameH, 'tail-forward-b'),
         );
       }
+
+      if (!match) match = this._tryInteriorForwardMatch(frameSigs, data, frameH, width);
 
       if (match) {
         this.lastDebug.path = 'forward'; // [scroll-debug]
@@ -2313,6 +2649,7 @@
         const totalHeightBefore = this._totalHeight;
         this._verifyAndPatchLastAppend(match.bestS, match.A, totalHeightBefore, frameSigs, data, frameH, width);
         const newStart = match.bestS + match.A;
+        this._refreshForwardOverlap(frameSigs, data, frameH, width, newStart);
         this._tailSigs = frameSigs;
         this._tailPixels = data.slice();
         this._tailCursorRect = this._curCursorRect;
@@ -2473,6 +2810,62 @@
     // Leaves `this._gateSigs` set to this frame's freshly computed
     // signatures on return (regardless of the result) so ingest() can hand
     // them to push() as `_precomputedSigs` without recomputing.
+    // Bootstrap localized animation that straddles several trimmed groups.
+    // This requires repeated changes in one small rectangle, textured static
+    // content around it, and no vertical translation inside it. Blank margins
+    // alone are never stationary evidence (a sparse scrolling page has those).
+    _bootstrapLocalAnimation(prev, cur, prevCr, curCr) {
+      const reject = () => { this._gateAnimationProbe = null; return false; };
+      if (!prev || prev.length !== cur.length || prevCr || curCr) return reject();
+      const h = cur.length, k = this._k;
+      let x0 = k, x1 = -1, y0 = h, y1 = -1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < k; x++) {
+        if (Math.abs(prev[y][x] - cur[y][x]) <= 4) continue;
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+        if (x1 - x0 + 1 > k * 0.30 || y1 - y0 + 1 > h * 0.60) return reject();
+      }
+      if (x1 < x0 || x1 - x0 + 1 > k * 0.30 || y1 - y0 + 1 > h * 0.60) return reject();
+      let support = 0;
+      for (let x = 0; x < k; x++) {
+        if (x >= x0 && x <= x1) continue;
+        let mn = 255, mx = 0, unchanged = true;
+        for (let y = 0; y < h; y++) {
+          if (Math.abs(prev[y][x] - cur[y][x]) > 1) { unchanged = false; break; }
+          mn = Math.min(mn, cur[y][x]); mx = Math.max(mx, cur[y][x]);
+        }
+        if (unchanged && mx - mn > 32) support++;
+      }
+      if (support < Math.max(8, Math.ceil(k * 0.25))) return reject();
+
+      // A small scrollable panel surrounded by static UI is not an advert.
+      // Reject the candidate if its own content has any plausible scroll
+      // alignment. Low-detail/periodic regions therefore stay conservative.
+      const rectH = y1 - y0 + 1;
+      const overlap = Math.max(24, Math.ceil(rectH * 0.5));
+      for (let dy = -rectH + overlap; dy <= rectH - overlap; dy++) {
+        if (dy === 0) continue;
+        let sum = 0, count = 0;
+        const lo = Math.max(y0, y0 - dy), hi = Math.min(y1, y1 - dy);
+        for (let y = lo; y <= hi; y += 3) for (let x = x0; x <= x1; x++) {
+          sum += Math.abs(prev[y + dy][x] - cur[y][x]); count++;
+        }
+        if (count && sum / count < 2) return reject();
+      }
+      const key = `${x0}:${x1}:${y0}:${y1}`;
+      const probe = this._gateAnimationProbe;
+      const streak = probe && probe.key === key ? probe.streak + 1 : 1;
+      this._gateAnimationProbe = { key, streak };
+      if (streak < 3) return false;
+      // One sample of padding prevents nearest-column projection from
+      // leaving a dense verification sample on an animated boundary.
+      for (let x = Math.max(0, x0 - 1); x <= Math.min(k - 1, x1 + 1); x++) {
+        this._volatility[x] = Math.max(this._volatility[x], VOLATILE_THRESHOLD * 2);
+      }
+      this._refreshVolatilityMasks();
+      return true;
+    }
+
     _gateCheckStability(imageData, opts) {
       this._dbg = typeof window !== 'undefined' && !!window.__SCROLL_DEBUG__;
       const { data, width, height: frameH } = imageData;
@@ -2490,7 +2883,12 @@
       const frameSigs = this._computeRowSignatures(data, frameH);
       const prevSigs = this._gateSigs;
       const prevCr = this._gateCursorRect;
-      const stable = !!prevSigs && this._framesLookIdentical(prevSigs, frameSigs, prevCr, cursorRect);
+      let stable = !!prevSigs && this._framesLookIdentical(prevSigs, frameSigs, prevCr, cursorRect);
+      if (!stable && this._bootstrapLocalAnimation(prevSigs, frameSigs, prevCr, cursorRect)) {
+        stable = this._framesLookIdentical(prevSigs, frameSigs, prevCr, cursorRect);
+      } else if (stable) {
+        this._gateAnimationProbe = null;
+      }
 
       // Same reliability bar _maybeLearnVolatility's own doc comment
       // requires: "two consecutive grabs read as identical" is a narrow,
@@ -2562,12 +2960,15 @@
     //     _pushAgainstTail's relocalization branch) — no separate recovery
     //     path needed here either.
     ingest(imageData, opts) {
+      const prepared = this._prepareIngestFrame(imageData, opts);
+      imageData = prepared.imageData;
+      opts = prepared.opts;
       const stable = this._gateCheckStability(imageData, opts);
       if (!stable) {
         this._gateWaitStreak++;
         return {
           state: 'waiting',
-          totalHeight: this._totalHeight,
+          totalHeight: this.totalHeight,
           pushStatus: null,
           stalled: this._gateWaitStreak >= GATE_STALL_AT,
           waitStreak: this._gateWaitStreak,
@@ -2575,8 +2976,30 @@
       }
       this._gateWaitStreak = 0;
       const pushStatus = this.push(imageData, opts, this._gateSigs);
-      const state = pushStatus === 'too-fast' ? 'gap' : (pushStatus === 'revisit' ? 'revisit' : 'stitched');
-      return { state, totalHeight: this._totalHeight, pushStatus, stalled: false, waitStreak: 0 };
+      if (pushStatus === 'first' && !this._edgeChromeLocked) {
+        // The first grab may have been mid-scroll and rejected by the gate.
+        // Any later fixed-edge rebuild must start from the frame actually
+        // accepted into the document, never from that discarded warm-up.
+        this._edgeProbe = { data: imageData.data.slice(), width: imageData.width, height: imageData.height,
+          cursorRect: opts && opts.cursorRect ? { ...opts.cursorRect } : null, sigs: this._gateSigs };
+      }
+      // A normal growing append proves this capture has no destructive fixed
+      // edge band (otherwise detection above would have activated before the
+      // frame settled). Stop probing so later coincidental equal edge rows
+      // can never reset an already-growing capture.
+      if (!this._edgeChromeLocked && this._edgeProbe && this._totalHeight > this._edgeProbe.height) {
+        this._edgeChromeLocked = true;
+        this._edgeProbe = null;
+      }
+      // An unchanged repeat after a gap/revisit still has that positional
+      // uncertainty. push()'s fast-idle shortcut must not turn it into a
+      // successful tail match for the auto-scroll driver's bottom detector.
+      const unresolved = !this._tailAligned && pushStatus === 'idle';
+      const state = pushStatus === 'too-fast' || (unresolved && this._pending) ? 'gap'
+        : (pushStatus === 'revisit' || unresolved ? 'revisit' : 'stitched');
+      const contentChanged = this.lastDebug.path !== 'fast-idle' && pushStatus !== 'first';
+      return { state, totalHeight: this.totalHeight, pushStatus, stalled: false, waitStreak: 0,
+        atTail: this._tailAligned, contentChanged };
     }
 
     // Feed one captured frame (ImageData, width === constructor width).
@@ -2606,7 +3029,7 @@
       // `this._dbg`-guarded call sites throughout this class.
       this._dbg = typeof window !== 'undefined' && !!window.__SCROLL_DEBUG__;
       this.lastDebug = this._dbg
-        ? { status: null, path: null, cursorRect: null, anchor: null, candidates: null, denseVerify: null, ambiguous: null, volMaskedCols: 0, holeEvents: [], idleAvg: null, haloEvents: [] }
+        ? { status: null, path: null, cursorRect: null, anchor: null, candidates: null, denseVerify: null, ambiguous: null, volMaskedCols: 0, holeEvents: [], idleAvg: null, haloEvents: [], edgeChrome: this._edgeChromeDebug }
         : { status: null, path: null };
 
       if (this._atCap) {
@@ -2749,6 +3172,11 @@
     // outright (skipped safely, no side effects).
     healFinalFrame(imageData, opts) {
       if (!imageData || this._atCap) return false;
+      if (this._edgeChromeLocked && (this._fixedTop > 0 || this._fixedBottom > 0)) {
+        const prepared = this._prepareIngestFrame(imageData, opts);
+        imageData = prepared.imageData;
+        opts = prepared.opts;
+      }
       const { data, width, height: frameH } = imageData;
       if (width !== this._width || !this._tailAligned || !this._lastFrameSigs) return false;
       const frameSigs = this._computeRowSignatures(data, frameH);
@@ -2780,13 +3208,20 @@
       if (this._chunks.length === 0) return null;
       const canvas = document.createElement('canvas');
       canvas.width = this._width;
-      canvas.height = this._totalHeight;
+      canvas.height = this.totalHeight;
       const ctx = canvas.getContext('2d');
       let y = 0;
+      if (this._fixedTop > 0 && this._fixedTopPixels) {
+        ctx.putImageData(new ImageData(this._fixedTopPixels, this._width, this._fixedTop), 0, y);
+        y += this._fixedTop;
+      }
       for (const chunk of this._chunks) {
         const imgData = new ImageData(chunk.data, this._width, chunk.height);
         ctx.putImageData(imgData, 0, y);
         y += chunk.height;
+      }
+      if (this._fixedBottom > 0 && this._fixedBottomPixels) {
+        ctx.putImageData(new ImageData(this._fixedBottomPixels, this._width, this._fixedBottom), 0, y);
       }
       return canvas;
     }
@@ -2809,6 +3244,15 @@
       this._gateSigs = null;
       this._gateCursorRect = null;
       this._gateWaitStreak = 0;
+      this._gateAnimationProbe = null;
+      this._edgeProbe = null;
+      this._fixedTopPixels = null;
+      this._fixedBottomPixels = null;
+      this._fixedTop = 0;
+      this._fixedBottom = 0;
+      this._edgeChromeLocked = true;
+      this._edgeChromeDebug = null;
+      this._edgeFirstMatch = null;
       this._fullSigs.length = 0;
       this._revisit = null;
     }

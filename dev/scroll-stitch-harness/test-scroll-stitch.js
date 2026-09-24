@@ -30,6 +30,8 @@ const ScrollStitcher = global.window.ScrollStitcher;
 assert.ok(typeof ScrollStitcher === 'function', 'window.ScrollStitcher must be exported');
 
 let passed = 0;
+const RUN_PERF = !process.argv.includes('--functional-only');
+if (!RUN_PERF) console.log('Functional-only run: hardware-dependent timing scenarios are skipped.');
 function ok(cond, msg) {
   if (!cond) throw new Error('FAIL: ' + msg);
   passed++;
@@ -290,6 +292,123 @@ console.log('Scenario 1: simulated scroll of a 1200x3000 page, 800px window, 300
   // discarding whatever noise had piled up in the pending side-chain.
   const afterNoise = stitcher.push(pageSlice(positions[positions.length - 1] + STEP, WIN_H, WIDTH));
   ok(afterNoise === 'appended', `matching resumes normally right after a run of unrelated frames (got '${afterNoise}')`);
+}
+
+// ================= Scenario 1b: fixed edge chrome (PowerPoint slide sorter) =================
+// PowerPoint's slide-sorter grid scrolls continuously, but its status bar and
+// optional top chrome stay at the same screen rows. Those fixed rows must be
+// excluded from tail matching and appear only once in the final composition.
+console.log('Scenario 1b: PowerPoint-like slide-sorter grid with fixed top/bottom chrome');
+{
+  const WIDTH = 360, RAW_H = 250, TOP_H = 16, BOTTOM_H = 22;
+  const CONTENT_H = RAW_H - TOP_H - BOTTOM_H;
+  const PAGE_H = 620;
+
+  function fillPixel(data, p, r, g, b) {
+    data[p] = r; data[p + 1] = g; data[p + 2] = b; data[p + 3] = 255;
+  }
+
+  function sorterFrame(scrollY) {
+    const data = new Uint8ClampedArray(WIDTH * RAW_H * 4);
+    for (let y = 0; y < RAW_H; y++) {
+      for (let x = 0; x < WIDTH; x++) {
+        const p = (y * WIDTH + x) * 4;
+        if (y < TOP_H) {
+          // Informative fixed top strip (toolbar-like), not a flat band.
+          const accent = ((x >> 4) % 3) === 0 ? 32 : 68;
+          fillPixel(data, p, 32, 72 + accent, 112 + accent);
+          continue;
+        }
+        if (y >= RAW_H - BOTTOM_H) {
+          // Fixed PowerPoint-like status bar with repeated light glyph marks.
+          const glyph = (x % 43) < 12 && (y % 7) < 3;
+          const v = glyph ? 220 : 72;
+          fillPixel(data, p, v, v, v);
+          continue;
+        }
+
+        const pageY = scrollY + (y - TOP_H);
+        const row = Math.floor(pageY / 92);
+        const inRow = pageY % 92;
+        const col = Math.floor(x / 120);
+        const inCol = x % 120;
+        const insideCard = inRow < 72 && inCol >= 8 && inCol < 112;
+        if (!insideCard) {
+          fillPixel(data, p, 70, 77, 80); // slide-sorter gray canvas/gutters
+        } else {
+          const slide = row * 3 + col + 1;
+          const edge = inRow < 3 || inRow >= 69 || inCol < 11 || inCol >= 109;
+          const titleBand = inRow >= 10 && inRow < 17 && (inCol % 17) < 11;
+          const bodyMark = inRow >= 28 && inRow < 55 && ((x + pageY + slide * 13) % 29) < 7;
+          if (edge) fillPixel(data, p, 22, 95, 155);
+          else if (titleBand) fillPixel(data, p, 24 + slide * 3, 90, 150);
+          else if (bodyMark) fillPixel(data, p, 80 + (slide * 17) % 120, 115, 155);
+          else fillPixel(data, p, 245, 245, 242);
+        }
+      }
+    }
+    return { data, width: WIDTH, height: RAW_H };
+  }
+
+  function expectedSorterContentRow(absY) {
+    return sorterFrame(absY).data.subarray(TOP_H * WIDTH * 4, (TOP_H + 1) * WIDTH * 4);
+  }
+
+  const stitcher = new ScrollStitcher(WIDTH);
+  const positions = [0, 60, 120, 180, 240, 300, 360, PAGE_H - CONTENT_H];
+  const settledStatuses = [];
+  const cursorRect = { x: WIDTH - 60, y: TOP_H + 40, w: 16, h: 18 };
+  for (let i = 0; i < positions.length; i++) {
+    const frame = sorterFrame(positions[i]);
+    const moving = stitcher.ingest(frame, { cursorRect });
+    ok(moving.state === 'waiting', `fixed chrome: first grab at y=${positions[i]} is gated as motion/warm-up`);
+    const settled = stitcher.ingest(frame, { cursorRect });
+    settledStatuses.push(settled.pushStatus);
+    ok(settled.state === 'stitched', `fixed chrome: repeated grab at y=${positions[i]} settles and stitches (got ${settled.state}/${settled.pushStatus})`);
+  }
+
+  ok(stitcher.fixedInsets.top === TOP_H, `fixed chrome: detected ${TOP_H}px top strip exactly (got ${stitcher.fixedInsets.top})`);
+  ok(stitcher.fixedInsets.bottom === BOTTOM_H, `fixed chrome: detected ${BOTTOM_H}px bottom status bar exactly (got ${stitcher.fixedInsets.bottom})`);
+  ok(settledStatuses[0] === 'first' && settledStatuses.slice(1).every((s) => s === 'appended' || s === 'idle'),
+    `fixed chrome: slide-grid positions append normally (got ${settledStatuses.join(', ')})`);
+  ok(stitcher._totalHeight === PAGE_H, `fixed chrome: moving content is stitched once to ${PAGE_H}px (got ${stitcher._totalHeight})`);
+  ok(stitcher.totalHeight === TOP_H + PAGE_H + BOTTOM_H,
+    `fixed chrome: public/final height includes each fixed strip once (got ${stitcher.totalHeight})`);
+
+  for (const y of [0, 59, 120, 211, 360, PAGE_H - 1]) {
+    ok(rowsEqual(stitchedRow(stitcher, y, WIDTH), expectedSorterContentRow(y)),
+      `fixed chrome: stitched slide-grid row ${y} matches source content`);
+  }
+  ok(stitcher._fixedTopPixels.length === WIDTH * TOP_H * 4, 'fixed chrome: top strip stored once outside moving chunks');
+  ok(stitcher._fixedBottomPixels.length === WIDTH * BOTTOM_H * 4, 'fixed chrome: bottom status bar stored once outside moving chunks');
+  ok(stitcher._lastCursorRect && stitcher._lastCursorRect.y0 === 40,
+    `fixed chrome: cursor rectangle is shifted into cropped content coordinates (got ${JSON.stringify(stitcher._lastCursorRect)})`);
+
+  const oldDocument = global.document;
+  const oldImageData = global.ImageData;
+  const putCalls = [];
+  global.ImageData = class ImageDataStub {
+    constructor(data, width, height) { this.data = data; this.width = width; this.height = height; }
+  };
+  global.document = {
+    createElement() {
+      return {
+        width: 0, height: 0,
+        getContext() { return { putImageData(img, x, y) { putCalls.push({ img, x, y }); } }; },
+      };
+    },
+  };
+  const assembled = stitcher.assemble();
+  global.document = oldDocument;
+  global.ImageData = oldImageData;
+  ok(assembled.width === WIDTH && assembled.height === TOP_H + PAGE_H + BOTTOM_H,
+    `fixed chrome: assemble() returns the expected ${WIDTH}x${TOP_H + PAGE_H + BOTTOM_H} canvas`);
+  ok(putCalls[0].y === 0 && putCalls[0].img.height === TOP_H,
+    'fixed chrome: assemble() composites the fixed top strip once at y=0');
+  const lastPut = putCalls[putCalls.length - 1];
+  ok(lastPut.y === TOP_H + PAGE_H && lastPut.img.height === BOTTOM_H,
+    'fixed chrome: assemble() composites the latest bottom status bar once at the final edge');
+  stitcher.dispose();
 }
 
 // ================= (f) MAX_HEIGHT cap =================
@@ -1887,7 +2006,7 @@ console.log('Scenario 22: FR-STABLE-GATE -- gap state on an unreachable jump, re
 
 // ================= perf: 1200x800 region push() =================
 console.log('Scenario 3: 1200x800 push() timing (including cursorRect + hole management overhead)');
-{
+if (RUN_PERF) {
   const WIDTH = 1200, WIN_H = 800, STEP = 300;
   // A moving cursorRect (and the hole creation/healing it drives) is
   // included in the timed frames so the <10ms budget covers the real,
@@ -1934,7 +2053,7 @@ console.log('Scenario 3: 1200x800 push() timing (including cursorRect + hole man
 // confirms that path still stays comfortably inside the same <10ms/frame
 // budget as the hash-noise page above.
 console.log('Scenario 13-perf: 1200x800 push() timing on a sparse text page (every push exercises the full matcher, not the fast-idle shortcut)');
-{
+if (RUN_PERF) {
   const WIDTH = 1200, WIN_H = 800, STEP = 300;
   const stitcher = new ScrollStitcher(WIDTH);
   stitcher.push(textPageSlice(0, WIN_H, WIDTH));
@@ -1961,7 +2080,7 @@ console.log('Scenario 13-perf: 1200x800 push() timing on a sparse text page (eve
 // gate-only calls and the gate+push calls individually stay comfortably
 // inside the same <10ms/frame budget push() alone already had to meet.
 console.log('Scenario 20-perf: 1200x800 ingest() timing (gate-only vs. gate+push, mixed motion/pause sequence)');
-{
+if (RUN_PERF) {
   const WIDTH = 1200, WIN_H = 800, STEP = 300;
   const stitcher = new ScrollStitcher(WIDTH);
   stitcher.ingest(pageSlice(0, WIN_H, WIDTH));
@@ -2289,7 +2408,7 @@ console.log('Scenario 26: two identical repeated content blocks -- ambiguous mat
 // cost is unchanged by this work; only the NEW code after it is what this
 // fix adds).
 console.log('Scenario 27-perf: re-localization single-event timing (cold full-image scan, warm near-window scan, and a genuine no-match)');
-{
+if (RUN_PERF) {
   const WIDTH = 1200, WIN_H = 800, STEP = 300;
   const stitcher = new ScrollStitcher(WIDTH);
   stitcher.push(pageSlice(0, WIN_H, WIDTH));

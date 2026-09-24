@@ -15,6 +15,13 @@ const reset = () => { drag = null; };
 // selection: clicking any member selects the whole group. `groupId` is a
 // plain string tag, never an object reference (per baseline.js's red line),
 // so this is just a scene scan, not a graph walk.
+// Copy `src`'s fields onto `target` in place (same object identity, so the
+// selection and handles keep pointing at it), dropping keys `src` lacks.
+function replaceFields(target, src) {
+  for (const k of Object.keys(target)) if (!(k in src)) delete target[k];
+  Object.assign(target, src);
+}
+
 function groupIds(env, obj) {
   if (!obj.groupId) return [obj.id];
   return env.scene.objects.filter((o) => o.groupId === obj.groupId).map((o) => o.id);
@@ -54,7 +61,9 @@ export const tool = {
           const grouped = (hit.id === 'mid' || hit.id === 'label') && hit.obj.groupId && !ev.altKey;
           env.selection.set(grouped ? groupIds(env, hit.obj) : [hit.obj.id]);
         }
-        drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false, sticky: { x: null, y: null } };
+        // `state` is per-drag scratch space handed to moveHandle (e.g. the
+        // fixed corner of a box resize), fresh for every new drag.
+        drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false, sticky: { x: null, y: null }, state: {} };
         return;
       }
     }
@@ -111,7 +120,7 @@ export const tool = {
         p = r.p; drag.guides = r.guides;
         if (r.sticky) drag.sticky = r.sticky;
       } else { drag.guides = null; drag.sticky = { x: null, y: null }; }
-      t.moveHandle?.(drag.obj, drag.id, p, env);
+      t.moveHandle?.(drag.obj, drag.id, p, env, drag.state);
     } else {
       const ids = env.selection.list();
       // Whole-selection translate: always measure the CUMULATIVE offset from
@@ -139,6 +148,9 @@ export const tool = {
   },
 
   onPointerUp(p, env) {
+    // commit() fired before the first move. Announce the final in-place
+    // position as well, so a drag longer than the autosave delay is saved.
+    if (drag?.committed) env.scene.notifyChanged?.();
     if (drag?.kind === 'marquee') {
       const r = bboxOf([drag.start, drag.cur]);
       const ids = env.scene.objects.filter((o) => {
@@ -158,7 +170,19 @@ export const tool = {
       // A type with no doubleClickHandle keeps the old behaviour (no text edit on
       // a handle). One that returns false (e.g. dimension line / centered number)
       // falls through so double-click opens the inline text editor.
-      const handled = t.doubleClickHandle ? t.doubleClickHandle(hit.obj, hit.id) : true;
+      // Try it on a copy first: only a real change becomes one undo step and
+      // an autosave notification; a no-op or fall-through adds no history.
+      let handled = true;
+      if (t.doubleClickHandle) {
+        const before = JSON.stringify(hit.obj);
+        const draft = JSON.parse(before);
+        handled = t.doubleClickHandle(draft, hit.id);
+        if (handled && JSON.stringify(draft) !== before) {
+          env.scene.commit();
+          replaceFields(hit.obj, draft);
+          env.scene.notifyChanged?.();
+        }
+      }
       if (handled) { env.requestRender(); return; }
     }
     if (t.beginEdit) { t.beginEdit(hit.obj, env); return; }

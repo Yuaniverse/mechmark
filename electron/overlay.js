@@ -69,6 +69,7 @@
   let scaleFactor = 1;
   let dragging = false;
   let committed = false; // guard against double-commit / commit-after-cancel
+  let finishing = false; // Done is assembling; Cancel/Esc may still abandon it
   let startX = 0;
   let startY = 0;
   let curRect = { x: 0, y: 0, w: 0, h: 0 };
@@ -80,6 +81,7 @@
   let scrollRect = null; // DIP rect the user selected to scroll-capture
   let stitcher = null; // window.ScrollStitcher instance
   let frameWidth = 0; // width the stitcher was created with; later frames must match
+  let frameHeight = 0;
   let grabTimer = null; // setTimeout handle driving the self-paced adaptive pull loop
   let grabGen = 0; // bumped on every resetState — lets an in-flight grabFrame()
                     // response from a torn-down/superseded session detect it's
@@ -87,6 +89,8 @@
                     // stitcher (or a disposed one) with foreign pixels
   let grabFailCount = 0; // consecutive host.grabFrame() null results
   let idleStreak = 0; // consecutive 'idle' push()es — drives the idle backoff below
+  let captureLatencyMs = 0;
+  let grabStartedAt = null;
 
   // ---- Auto-scroll (long-screenshot) state ----
   // The auto loop below is a THIN driver on top of the existing grab loop: it
@@ -100,6 +104,12 @@
   let autoGen = 0; // bumped every startAuto()/stopAuto() — see autoValid()
   let autoStepTimer = null; // pending setTimeout for the next autoStep() call
   let autoWaitTimer = null; // pending setTimeout inside waitForSettledIngest()'s poll
+  let autoWaitResolve = null;
+  let autoObserver = null;
+  let autoFinishTimer = null;
+  let autoEverGrew = false;
+  let autoStepCeiling = 8;
+  let autoSeedWaitAt = 0;
   let autoTimeoutStreak = 0; // consecutive step-level stability-wait timeouts/tick failures
   let bottomStreak = 0; // consecutive 'stitched' steps with zero height growth (bottom-of-page candidate)
   // A run of zero-growth 'stitched' steps is ambiguous while ticks are using
@@ -163,12 +173,8 @@
   // estimate wildly, while still tracking a genuine change in scroll rate
   // (e.g. the user's OS wheel setting) within a few steps.
   const PX_PER_NOTCH_EMA_ALPHA = 0.3;
-  // Target step size, as a fraction of the current frame (selection) height,
-  // that pxPerNotch-based adaptation aims for — leaves ample overlap for the
-  // stitcher's matcher (which needs real pixel overlap between consecutive
-  // stable frames to align them) while still making real forward progress
-  // each step. See the task spec for this exact fraction.
-  const TARGET_STEP_FRACTION = 0.55;
+  // scroll-policy.js sizes each step against moving content, excluding fixed
+  // toolbar/status strips, and retains the reduced ceiling after recovery.
   const MIN_STEP_NOTCHES = 1;
   const MAX_STEP_NOTCHES = 8;
   // After this many CONSECUTIVE failed gap-recovery attempts, stop trying and
@@ -197,10 +203,9 @@
   // step as failed. Sized generously against the grab loop's own idle/slow
   // cadence (STREAM_IDLE_MS/STREAM_SLOW_MS/SLOW_MS above, all well under
   // 500ms) plus the FR-STABLE-GATE's own two-consecutive-identical-grab
-  // stability check — 3s comfortably covers several grab/settle cycles
+  // stability check — 6s covers delayed paint and several grab/settle cycles
   // without making a genuine stall (broken injection, unresponsive target
   // window) feel unbounded.
-  const AUTO_WAIT_TIMEOUT_MS = 3000;
   const AUTO_POLL_MS = 80; // waitForSettledIngest()'s own poll interval
   const AUTO_STEP_GAP_MS = 150; // brief pause between confirmed steps so this step's settle activity fully quiesces before the next tick's cursor-park/wheel-inject
   // Consecutive no-growth 'stitched' steps required before declaring "reached
@@ -208,7 +213,7 @@
   // (e.g. a step that landed exactly on an already-seen frame) can't trip a
   // false positive; kept small (task suggests 2-3) so the pause still feels
   // responsive once the page genuinely stops scrolling.
-  const BOTTOM_STREAK_TARGET = 2;
+  const BOTTOM_STREAK_TARGET = 3;
 
   // Adaptive pacing: while a scroll is actively producing new content ('first'
   // / 'appended' / 'seam' / 'too-fast') we pull as fast as capture overhead
@@ -359,8 +364,12 @@
   }
 
   function cancel() {
-    if (committed) return;
+    // Done can be waiting for its final frame. Let Cancel/Esc abandon that
+    // finish instead of being swallowed by the `committed` guard.
+    if (committed && !finishing) return;
+    if (finishing) grabGen++; // invalidate finishCapture()'s pending continuations
     committed = true;
+    finishing = false;
     // Tear down any in-flight scroll-capture resources before handing off —
     // Esc / right-click / the Cancel button can all land here mid-capture.
     stopAuto();
@@ -513,9 +522,15 @@
     videoTrack = stream.getVideoTracks()[0] || null;
 
     streamEndedFn = () => {
-      if (gen !== grabGen) return; // stale session — resetState() already cleaned up
-      if (stitcher && stitcher.totalHeight > 0) finishCapture();
-      else cancel();
+      if (gen !== grabGen || committed) return;
+      stopAuto();
+      stopGrabLoop();
+      grabGen++; // invalidate any old stream grab still awaiting a cursor IPC
+      stopStream();
+      captureMode = 'ipc';
+      grabFailCount = 0;
+      setWarn('畫面串流已中斷，已切換備援擷取；可繼續手動捲動或重新啟動自動', 0, GATE_HINT_COLOR.gap);
+      startGrabLoop();
     };
     if (videoTrack) videoTrack.addEventListener('ended', streamEndedFn);
 
@@ -601,11 +616,13 @@
     if (warnClearTimer) { clearTimeout(warnClearTimer); warnClearTimer = null; }
     $stWarn.textContent = text;
     $stWarn.style.color = color || '';
+    if (scrollRect && $toolbar.style.display === 'flex') positionToolbar(scrollRect);
     if (autoClearMs > 0) {
       warnClearTimer = setTimeout(() => {
         $stWarn.textContent = '';
         $stWarn.style.color = '';
         warnClearTimer = null;
+        if (scrollRect && $toolbar.style.display === 'flex') positionToolbar(scrollRect);
       }, autoClearMs);
     }
   }
@@ -614,6 +631,7 @@
     if (warnClearTimer) { clearTimeout(warnClearTimer); warnClearTimer = null; }
     $stWarn.textContent = '';
     $stWarn.style.color = '';
+    if (scrollRect && $toolbar.style.display === 'flex') positionToolbar(scrollRect);
   }
 
   // Outset frame: drawn OUTSIDE the selected rect so it never occludes the
@@ -765,7 +783,6 @@
     // Kept fresh on every real grab (not just the first) — used by the
     // auto-scroll adaptive step sizing below as "the current frame height in
     // the same px units as stitcher.totalHeight".
-    lastFrameHeight = frame.height;
     if (!stitcher) {
       // First successful frame of the session: size the stitcher to it.
       // (window.ScrollStitcher's own availability was already checked in
@@ -773,13 +790,17 @@
       // there for why.)
       if (!window.ScrollStitcher) { cancel(); return null; }
       frameWidth = frame.width;
+      frameHeight = frame.height;
       stitcher = new window.ScrollStitcher(frameWidth);
-    } else if (frame.width !== frameWidth) {
+    } else if (frame.width !== frameWidth || frame.height !== frameHeight) {
       // desktopCapturer thumbnail size / video frame size drifted (e.g. a
       // display mode change mid-capture) — skip this one frame rather than
       // feed the stitcher a width it will throw on.
+      stopAuto();
+      setWarn('擷取尺寸已改變，請完成保留目前內容，再重新框選擷取', 0, GATE_HINT_COLOR.gap);
       return null;
     }
+    lastFrameHeight = frame.height;
 
     const px = normalizeFramePixels(frame);
 
@@ -788,6 +809,7 @@
       { cursorRect: cursorRect || null },
     );
     $stHeight.textContent = `${stitcher.totalHeight} px`;
+    positionToolbar(scrollRect);
 
     // Auto-scroll driver hook: record every real ingest() result (including
     // 'waiting') so autoStep()'s waitForSettledIngest() can detect "a new
@@ -796,7 +818,8 @@
     // bookkeeping — read only by the auto loop below; never affects manual
     // mode or the gate/push logic above.
     lastStitchSeq++;
-    lastStitchResult = { state: result.state, pushStatus: result.pushStatus, totalHeight: stitcher.totalHeight };
+    lastStitchResult = { ...result, totalHeight: stitcher.totalHeight };
+    if (autoObserver) autoObserver.observe(lastStitchResult, t0, performance.now());
 
     // [scroll-debug] one JSON line per real grab (gated or pushed) — see the
     // env var contract (MECHMARK_SCROLL_DEBUG) in main.js/capture.js for how
@@ -845,6 +868,7 @@
     }
 
     if (result.state === 'gap') {
+      stGateWarnKind = 'gap';
       // Settled, but couldn't be reconciled with the stitched tail (the user
       // paused after scrolling further in one go than the searchable
       // overlap window) — persists until either a later stable frame
@@ -919,6 +943,9 @@
     const wasRunning = autoRunning;
     if (autoStepTimer) { clearTimeout(autoStepTimer); autoStepTimer = null; }
     if (autoWaitTimer) { clearTimeout(autoWaitTimer); autoWaitTimer = null; }
+    if (autoFinishTimer) { clearTimeout(autoFinishTimer); autoFinishTimer = null; }
+    autoObserver = null;
+    if (autoWaitResolve) { const resolve = autoWaitResolve; autoWaitResolve = null; resolve(null); }
     if (autoRunning) autoGen++; // invalidate any in-flight autoStep()/poll for the run being stopped
     autoRunning = false;
     autoTimeoutStreak = 0;
@@ -955,12 +982,15 @@
   // disappears into the commit/PNG hand-off, instead of flashing and vanishing
   // in the same tick.
   function triggerAutoFinish(reason) {
+    const gen = autoGen;
+    const captureGen = grabGen;
     adbg('auto-finish-scheduled', { reason });
     setWarn(reason === 'at-cap' ? '已達高度上限，自動完成中…' : '已到底部，自動完成中…', 0);
-    setTimeout(() => {
+    autoFinishTimer = setTimeout(() => {
+      autoFinishTimer = null;
       // Re-check: cancel()/finishCapture()/resetState() may have already run
       // (e.g. the user clicked Cancel or Done themselves) during this delay.
-      if (committed || scrollState !== 'capturing') {
+      if (gen !== autoGen || captureGen !== grabGen || committed || scrollState !== 'capturing') {
         adbg('auto-finish-stale', { reason, committed, scrollState });
         return;
       }
@@ -976,6 +1006,10 @@
     autoGen++; // fresh generation — any leftover awaits from a just-stopped run become stale
     const gen = autoGen;
     autoRunning = true;
+    if (autoFinishTimer) { clearTimeout(autoFinishTimer); autoFinishTimer = null; }
+    autoEverGrew = false;
+    autoStepCeiling = MAX_STEP_NOTCHES;
+    autoSeedWaitAt = performance.now();
     autoTimeoutStreak = 0;
     bottomStreak = 0;
     autoUseLegacyRoute = false; // every fresh run starts back on the default PostMessage route
@@ -1001,8 +1035,8 @@
     else startAuto();
   }
 
-  // Counts one failed step (a tick that either couldn't be sent at all, or
-  // whose settle-wait timed out) toward auto-pausing. Returns true if the
+  // Counts one failed input dispatch toward auto-pausing. A settle timeout
+  // pauses immediately without issuing another wheel event. Returns true if the
   // loop should retry (resend the tick on the next autoStep()), false if it
   // just paused (caller must stop scheduling further steps).
   function handleAutoStepFailure() {
@@ -1016,23 +1050,37 @@
     return true;
   }
 
-  // Polls lastStitchSeq/lastStitchResult (updated by handleFrame(), driven by
-  // the independently-running grab loop) until a result more recent than
-  // seqBefore shows up whose state is settled ('stitched' or 'gap' — never
-  // 'waiting', which just means the grab loop is still watching the scroll
-  // animation quiesce and is normal/expected right after a tick). Resolves to
-  // that result object, or null on timeout / if this run was invalidated
-  // mid-wait (stale gen, stopAuto(), commit, teardown).
-  function waitForSettledIngest(gen, seqBefore, timeoutMs) {
+  // Observe fresh post-injection captures over a quiet interval. An idle
+  // result also needs a response grace period, so delayed application paint
+  // and pre-injection captures cannot count toward the bottom streak.
+  // Resolves null on timeout, pause, cancel, or capture-session replacement.
+  function captureWaitBudget(seed = false) {
+    const inFlight = grabStartedAt === null ? 0 : performance.now() - grabStartedAt;
+    return window.ScrollCapturePolicy.captureWaitMs(Math.max(captureLatencyMs, inFlight), seed);
+  }
+
+  function waitForSettledIngest(gen) {
     return new Promise((resolve) => {
       const start = performance.now();
+      const observer = new window.ScrollCapturePolicy.ScrollStepObserver(start);
+      autoObserver = observer;
+      autoWaitResolve = resolve;
+      function finish(result) {
+        if (autoObserver === observer) autoObserver = null;
+        autoWaitResolve = null;
+        autoWaitTimer = null;
+        resolve(result);
+      }
       function poll() {
-        if (!autoValid(gen)) { resolve(null); return; }
-        if (lastStitchSeq > seqBefore && lastStitchResult && lastStitchResult.state !== 'waiting') {
-          resolve(lastStitchResult);
+        if (!autoValid(gen)) { finish(null); return; }
+        // Evaluate at the latest frame's observation time, not wall time:
+        // a stalled source must never become "settled" just by waiting.
+        const settled = observer.settled(observer.observedAt);
+        if (settled) {
+          finish(settled);
           return;
         }
-        if (performance.now() - start >= timeoutMs) { resolve(null); return; }
+        if (performance.now() - start >= captureWaitBudget()) { finish(null); return; }
         autoWaitTimer = setTimeout(poll, AUTO_POLL_MS);
       }
       poll();
@@ -1058,10 +1106,9 @@
   // measured step, or if the frame height is somehow unknown) — per the task
   // spec's "pxPerNotch 未知時維持 1".
   function computeNextStepNotches() {
-    if (pxPerNotch === null || !(pxPerNotch > 0) || !(lastFrameHeight > 0)) return MIN_STEP_NOTCHES;
-    const targetPx = lastFrameHeight * TARGET_STEP_FRACTION;
-    const n = Math.round(targetPx / pxPerNotch);
-    return Math.max(MIN_STEP_NOTCHES, Math.min(MAX_STEP_NOTCHES, n));
+    const insets = stitcher ? stitcher.fixedInsets : { top: 0, bottom: 0 };
+    return window.ScrollCapturePolicy.nextStep(pxPerNotch,
+      lastFrameHeight - insets.top - insets.bottom, autoStepCeiling);
   }
 
   // Persistent give-up path shared by both the initial tick-failure case and
@@ -1095,7 +1142,6 @@
     if (!autoValid(gen)) { adbg('auto-recovery-invalid', { gen }); return; }
 
     adbg('auto-recovery-tick', { gen, recoveryNotches, prevStepNotches, autoRecoveryStreak });
-    const seqBefore = lastStitchSeq;
     // See postWheelEverGrew's declaration comment: a successful
     // revisit-append reconnect can flush an entire held-pending chain in one
     // shot, growing totalHeight right here rather than in autoStep()'s own
@@ -1123,10 +1169,14 @@
       return;
     }
 
-    const settled = await waitForSettledIngest(gen, seqBefore, AUTO_WAIT_TIMEOUT_MS);
+    const settled = await waitForSettledIngest(gen);
     if (!autoValid(gen)) { adbg('auto-recovery-invalid-after-wait', { gen }); return; }
 
-    if (!settled || settled.state === 'gap') {
+    if (!settled) {
+      giveUpOnGap(gen);
+      return;
+    }
+    if (settled.state === 'gap') {
       autoRecoveryStreak++;
       adbg('auto-recovery-failed', { gen, autoRecoveryStreak, settledState: settled && settled.state });
       if (autoRecoveryStreak >= AUTO_RECOVERY_GIVE_UP) { giveUpOnGap(gen); return; }
@@ -1142,8 +1192,10 @@
     autoRecoveryStreak = 0;
     autoTimeoutStreak = 0;
     if (!autoUseLegacyRoute && settled.totalHeight > heightBeforeRecovery) postWheelEverGrew = true;
+    if (settled.totalHeight > heightBeforeRecovery) autoEverGrew = true;
     autoLastStepWasRecovery = true; // the NEXT forward step's growth (if any) must not feed pxPerNotch — see autoStep()'s growth branch
-    curStepNotches = Math.max(MIN_STEP_NOTCHES, Math.round(prevStepNotches / 2)); // halve the step that overshot, per spec
+    autoStepCeiling = Math.min(autoStepCeiling, Math.max(MIN_STEP_NOTCHES, Math.floor(prevStepNotches / 2)));
+    curStepNotches = autoStepCeiling;
     adbg('auto-recovery-settled', {
       gen, state: settled.state, pushStatus: settled.pushStatus, totalHeight: settled.totalHeight, nextStepNotches: curStepNotches,
     });
@@ -1158,14 +1210,20 @@
   async function autoStep(gen) {
     if (!autoValid(gen)) { adbg('auto-step-invalid', { gen, committed, scrollState }); return; }
 
-    if (!stitcher) {
+    if (!stitcher || stitcher.totalHeight === 0 || !lastStitchResult || lastStitchResult.state === 'waiting') {
       // The grab loop hasn't ingested its first frame yet (a brief window
       // right after scrollState flips to 'capturing') — wait for it rather
       // than spending a tick/failure-retry budget on nothing to scroll yet.
+      if (performance.now() - autoSeedWaitAt >= captureWaitBudget(true)) {
+        stopAuto();
+        setWarn('等待起始畫面穩定後，再啟動自動捲動', 0, GATE_HINT_COLOR.gap);
+        return;
+      }
       adbg('auto-step-wait-stitcher', { gen });
       autoStepTimer = setTimeout(() => autoStep(gen), 150);
       return;
     }
+    autoSeedWaitAt = performance.now();
 
     if (stitcher.atCap) {
       // Already at the stitched-height cap — handleFrame() already surfaced
@@ -1227,14 +1285,13 @@
       return;
     }
 
-    const settled = await waitForSettledIngest(gen, seqBefore, AUTO_WAIT_TIMEOUT_MS);
+    const settled = await waitForSettledIngest(gen);
     if (!autoValid(gen)) { adbg('auto-step-invalid-after-wait', { gen }); return; }
 
     if (!settled) {
-      const willRetry = handleAutoStepFailure();
-      adbg('auto-settle-timeout', { gen, willRetry, autoTimeoutStreak, waitedMs: AUTO_WAIT_TIMEOUT_MS, seqBefore, lastStitchSeq });
-      if (!willRetry) return;
-      autoStepTimer = setTimeout(() => autoStep(gen), AUTO_STEP_GAP_MS);
+      adbg('auto-settle-timeout', { gen, budgetMs: captureWaitBudget(), seqBefore, lastStitchSeq });
+      stopAuto();
+      setWarn('畫面更新尚未穩定，已暫停自動；待內容載入後可繼續自動或手動捲動', 0, GATE_HINT_COLOR.gap);
       return;
     }
     autoTimeoutStreak = 0;
@@ -1262,6 +1319,7 @@
 
     // settled.state === 'stitched' (or 'revisit', which never grows).
     if (settled.totalHeight > heightBefore) {
+      autoEverGrew = true;
       // Confirmed growth — the step actually revealed new content.
       bottomStreak = 0;
       // postWheel demonstrably works against this window now — see the
@@ -1287,13 +1345,23 @@
       autoStepTimer = setTimeout(() => autoStep(gen), AUTO_STEP_GAP_MS);
       return;
     }
+    // A revisit/reverse match is navigation through already captured rows,
+    // not the document bottom. Continue while progressing; pause if stuck
+    // away from the tail instead of silently completing an incomplete image.
+    if (settled.moved || settled.atTail === false) {
+      bottomStreak = 0;
+      if (!settled.moved) {
+        stopAuto();
+        setWarn('目前停在已擷取區段，請向下捲動至銜接處後繼續', 0, GATE_HINT_COLOR.gap);
+        return;
+      }
+      autoStepTimer = setTimeout(() => autoStep(gen), AUTO_STEP_GAP_MS);
+      return;
+    }
 
-    // Settled but zero height growth (push()'s 'idle' status, a 'revisit'
-    // with nothing to flush yet, or any other status that happened to add
-    // nothing) — a bottom-of-page candidate. Require BOTTOM_STREAK_TARGET in
-    // a row (not just one) before declaring done, since the two are
-    // otherwise indistinguishable from a single sample: a real "nothing new
-    // below" step looks identical to a one-off idle repeat.
+    // Only an unchanged, tail-aligned frame is a bottom candidate. Each
+    // candidate already waited for fresh captures and the response grace
+    // period; require several consecutive candidates after proven growth.
     autoLastStepWasRecovery = false;
     bottomStreak++;
     adbg('auto-no-growth', { gen, bottomStreak, target: BOTTOM_STREAK_TARGET, route: autoUseLegacyRoute ? 'legacy' : 'postWheel' });
@@ -1327,6 +1395,11 @@
         autoStepTimer = setTimeout(() => autoStep(gen), AUTO_STEP_GAP_MS);
         return;
       }
+      if (!autoEverGrew) {
+        stopAuto();
+        setWarn('未偵測到內容捲動；請確認框選在可捲動區域，或手動捲動後再試', 0, GATE_HINT_COLOR.gap);
+        return;
+      }
       adbg('auto-stop-bottom', { gen, route: autoUseLegacyRoute ? 'legacy' : 'postWheel', postWheelEverGrew });
       stopAuto();
       triggerAutoFinish('bottom');
@@ -1347,6 +1420,7 @@
   async function grabTick(gen) {
     if (gen !== grabGen || committed || scrollState !== 'capturing') return;
     const t0 = performance.now();
+    grabStartedAt = t0;
 
     // Poll main for the actual OS cursor position before grabbing this
     // frame. Renderer-side mousemove is NOT reliably delivered once main has
@@ -1428,6 +1502,8 @@
     }
 
     if (gen !== grabGen || committed || scrollState !== 'capturing') return; // stale by the time we resumed
+    grabStartedAt = null;
+    if (frame) captureLatencyMs = Math.max(performance.now() - t0, captureLatencyMs * 0.85);
 
     const fastMs = isStream ? STREAM_FAST_MS : FAST_MS;
     const idleMs = isStream ? STREAM_IDLE_MS : IDLE_MS;
@@ -1437,16 +1513,17 @@
     if (!frame) {
       grabFailCount++;
       if (grabFailCount >= 5) {
-        if (stitcher && stitcher.totalHeight > 0) {
-          finishCapture();
-        } else {
-          cancel();
+        stopAuto();
+        if (isStream) {
+          stopStream();
+          captureMode = 'ipc';
         }
-        return;
+        setWarn('暫時無法取得畫面，正在重試；已擷取內容仍保留，可按完成或取消', 0, GATE_HINT_COLOR.gap);
       }
       idleStreak = 0;
       delay = FAIL_MS;
     } else {
+      if (grabFailCount >= 5) clearWarn();
       grabFailCount = 0;
       const result = handleFrame(frame, cursorRect, t0);
 
@@ -1530,6 +1607,17 @@
   // grab from. A no-op (returns without awaiting anything meaningful) if
   // there's no stitcher yet, nothing was ever captured, or the session was
   // torn down while any of this was in flight.
+  // The final heal is best-effort. A capture source that never answers must
+  // not block Done forever; a timed-out result is simply ignored.
+  const FINAL_GRAB_TIMEOUT_MS = 3000;
+  function withTimeout(promise, ms) {
+    let timer = null;
+    return Promise.race([
+      Promise.resolve(promise),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
   async function healBeforeFinish() {
     if (!stitcher || stitcher.totalHeight === 0) return;
     const gen = grabGen;
@@ -1541,7 +1629,7 @@
     // cursorRect passed to healFinalFrame reflects reality, not a stale tick.
     if (host && typeof host.getCursor === 'function') {
       try {
-        const cur = await host.getCursor();
+        const cur = await withTimeout(host.getCursor(), FINAL_GRAB_TIMEOUT_MS);
         if (gen === grabGen && cur) lastCursorDIP = cur;
       } catch { /* keep last known position */ }
     }
@@ -1553,7 +1641,7 @@
       frame = grabStreamFrame();
       if (frame) cursorRect = computeCursorRect(streamSx, streamSy, scrollRect, frame.width, frame.height);
     } else if (captureMode === 'ipc' && host && host.grabFrame) {
-      try { frame = await host.grabFrame(); } catch { frame = null; }
+      try { frame = await withTimeout(host.grabFrame(), FINAL_GRAB_TIMEOUT_MS); } catch { frame = null; }
       if (gen !== grabGen) return; // torn down while awaiting the IPC round-trip
       cursorRect = null; // the IPC/desktopCapturer path never carries the cursor
     }
@@ -1567,7 +1655,9 @@
 
   async function finishCapture() {
     if (committed) return;
+    const gen = grabGen;
     committed = true;
+    finishing = true;
     stopAuto();
     stopGrabLoop();
     // A2: one last best-effort grab, used ONLY to heal any still-open cursor
@@ -1575,18 +1665,23 @@
     // this is the ONLY chance some trailing holes ever get, and why it must
     // run before stopStream() tears down the frame source below.
     await healBeforeFinish();
+    if (gen !== grabGen) return;
     stopStream();
     const cv = stitcher ? stitcher.assemble() : null;
     if (!cv) {
       // Nothing usable was captured — abort the session outright. (We've
       // already latched `committed`, so go straight to host.cancel() rather
       // than the shared cancel() helper, which would no-op on that guard.)
+      finishing = false;
       host && host.cancel && host.cancel();
       return;
     }
     cv.toBlob((blob) => {
-      if (!blob) { host && host.cancel && host.cancel(); return; }
+      if (gen !== grabGen) return;
+      if (!blob) { finishing = false; host && host.cancel && host.cancel(); return; }
       blob.arrayBuffer().then((ab) => {
+        if (gen !== grabGen) return;
+        finishing = false;
         host && host.scrollCommit && host.scrollCommit({ png: ab, width: cv.width, height: cv.height });
       });
     }, 'image/png');
@@ -1741,6 +1836,7 @@
   function resetState() {
     dragging = false;
     committed = false;
+    finishing = false;
     startX = 0; startY = 0;
     curRect = { x: 0, y: 0, w: 0, h: 0 };
     document.body.classList.remove('dragging'); // brings the hint back
@@ -1771,9 +1867,12 @@
     lastCursorDIP = null;
     grabFailCount = 0;
     idleStreak = 0;
+    captureLatencyMs = 0;
+    grabStartedAt = null;
     autoTestTriggered = false;
     if (stitcher) { stitcher.dispose(); stitcher = null; }
     frameWidth = 0;
+    frameHeight = 0;
     scrollRect = null;
     scrollState = null;
     clearWarn();
@@ -1801,6 +1900,15 @@
       scaleFactor = shot.scaleFactor || 1;
       // app://shots/<id> — streamed from main's protocol handler (no base64).
       $shot.src = shot.shotUrl;
+      // Decode first, then allow a render frame. This is a renderer-side paint
+      // acknowledgement, not proof of the physical monitor's presentation time.
+      if (host.painted && shot.shotId != null) {
+        $shot.decode().then(() => {
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (armPayload === shot) host.painted(shot.shotId);
+          }));
+        }).catch(() => {});
+      }
       armPayload = shot;
       resetState(); // clears any leftover scroll state (also resets mode)
       mode = shot.mode === 'scroll' ? 'scroll' : 'normal';
@@ -1825,7 +1933,7 @@
       }
     });
     // main signals capture ended; clear state so the next show starts clean.
-    host.onDisarm(() => { resetState(); });
+    host.onDisarm(() => { armPayload = null; resetState(); });
     // main has finished wiring up click-through + content protection for the
     // scroll session, and hands us a seed cursor position; safe to start
     // pulling frames (stream first, falling back to host.grabFrame()).

@@ -6,6 +6,11 @@ import { type as radiusType } from '../../src/tools/radius.js';
 import { type as diameterType } from '../../src/tools/diameter.js';
 import { type as angleType } from '../../src/tools/angle.js';
 import { type as linearType } from '../../src/tools/linear.js';
+import leaderMod from '../../src/tools/leader.js';
+import balloonMod from '../../src/tools/balloon.js';
+import highlighterMod from '../../src/tools/highlighter.js';
+import * as style from '../../src/style.js';
+import { descriptorForKind, register, typeFor } from '../../src/registry.js';
 
 const STYLE = Object.freeze({
   lineWidth: 1.4,
@@ -116,6 +121,49 @@ await runCase('SUPPORT-BALLOON-RESET-API', 'new-document numbering reset API cle
 
   balloonApi.reset();
   assert.equal(balloonApi.next({ objects: [] }), 1, 'fresh document must restart at balloon 1');
+});
+
+await runCase('SUPPORT-WIDTH-BUCKETS', 'descriptor width buckets preserve the editable object format', () => {
+  assert.equal(leaderMod.widthStyleKey, 'leaderLineWidth');
+  assert.equal(balloonMod.widthStyleKey, 'balloonLineWidth');
+  assert.equal(highlighterMod.widthStyleKey, 'hlWidth');
+  assert.deepEqual(style.RANGE.leaderLineWidth, style.RANGE.lineWidth);
+  assert.deepEqual(style.RANGE.balloonLineWidth, style.RANGE.lineWidth);
+
+  const firstType = {};
+  const secondType = {};
+  const firstDescriptor = { id: 'qa-width-kind', type: firstType, kinds: ['qa-width-alias'] };
+  const secondDescriptor = { id: 'qa-width-kind', type: secondType, kinds: ['qa-width-alias'] };
+  register(firstDescriptor);
+  register(secondDescriptor);
+  assert.equal(typeFor('qa-width-kind'), secondType, 'type id lookup must keep last-write semantics');
+  assert.equal(typeFor('qa-width-alias'), secondType, 'type alias lookup must keep last-write semantics');
+  assert.equal(descriptorForKind('qa-width-kind'), secondDescriptor, 'descriptor id lookup must match type ownership');
+  assert.equal(descriptorForKind('qa-width-alias'), secondDescriptor, 'descriptor alias lookup must match type ownership');
+
+  const original = { ...style.current };
+  try {
+    style.set('lineWidth', 3);
+    style.set('leaderLineWidth', 4);
+    style.set('balloonLineWidth', 5);
+    style.set('dimLineWidth', 1.5);
+    style.set('hlWidth', 12);
+    style.set('textSize', 22);
+    style.set('color', '#2563EB');
+
+    const widths = ['lineWidth', 'leaderLineWidth', 'balloonLineWidth', 'dimLineWidth', 'hlWidth'];
+    assert.deepEqual(widths.map((key) => style.snapshotForWidth(key).lineWidth), [3, 4, 5, 1.5, 12]);
+    for (const key of widths) {
+      const snapshot = style.snapshotForWidth(key);
+      assert.equal(snapshot.textSize, 22, `${key} must keep shared text size`);
+      assert.equal(snapshot.color, '#2563EB', `${key} must keep shared colour`);
+      assert.equal(Object.hasOwn(snapshot, 'widthStyleKey'), false, 'editable objects must store only style.lineWidth');
+    }
+    assert.equal(style.snapshot(false).lineWidth, 3, 'legacy markup snapshot must stay compatible');
+    assert.equal(style.snapshot(true).lineWidth, 1.5, 'legacy dimension snapshot must stay compatible');
+  } finally {
+    for (const [key, value] of Object.entries(original)) style.set(key, value);
+  }
 });
 
 await runCase('BUG-004', 'Scene.commit immediately publishes cleared Redo state', () => {

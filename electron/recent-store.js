@@ -15,6 +15,30 @@
 // index.json holds metadata only (no pixel bytes) so listing history is cheap.
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { plainPngByteSize } from '../src/png-meta.js';
+
+// Older indexes have no size field. Read their PNG once per file revision,
+// then cache the result; never report the editable archive's inflated size.
+const copySizeCache = new Map();
+export function listRecentWithCopySizes(dir) {
+  const idx = loadRecentIndex(dir);
+  return idx.entries.map((entry) => {
+    if (!RECENT_ID_RE.test(entry.id)) return { ...entry, copyBytes: null };
+    if (Number.isFinite(entry.copyBytes) && entry.copyBytes > 0) return entry;
+    const path = join(dir, `${entry.id}.png`);
+    try {
+      const stat = statSync(path);
+      const key = `${stat.mtimeMs}:${stat.size}`;
+      let cached = copySizeCache.get(path);
+      if (!cached || cached.key !== key) {
+        cached = { key, size: plainPngByteSize(readFileSync(path)) };
+        if (copySizeCache.size >= 200) copySizeCache.clear();
+        copySizeCache.set(path, cached);
+      }
+      return { ...entry, copyBytes: cached.size };
+    } catch { return { ...entry, copyBytes: null }; }
+  });
+}
 
 function recentIndexPath(dir) { return join(dir, 'index.json'); }
 
@@ -173,7 +197,11 @@ export function saveRecentEntry(dir, payload, limit) {
       // of an existing history entry, not a new one.
     }
 
-    if (png) writeAtomic(join(dir, `${entry.id}.png`), toBuf(png));
+    if (png) {
+      const bytes = toBuf(png);
+      writeAtomic(join(dir, `${entry.id}.png`), bytes);
+      entry.copyBytes = plainPngByteSize(bytes);
+    }
     if (thumb) writeAtomic(join(dir, `${entry.id}.thumb.png`), toBuf(thumb));
     // The .orig.png is the one guaranteed-untouched copy of what was actually
     // captured; once it exists we must never overwrite it, or "revert to

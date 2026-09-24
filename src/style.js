@@ -9,6 +9,8 @@ const listeners = new Set();
 
 export const current = {
   lineWidth: 2.5,    // markup default (PRD FR-STYLE: marks 2.5)
+  leaderLineWidth: 1.5, // leader remembers its own stroke width
+  balloonLineWidth: 1.5, // balloon remembers its own stroke width
   dimLineWidth: 1.4, // dimension lines default thinner (FR-STYLE-4)
   textSize: 15,
   textAlign: 'center', // free-text paragraph alignment: 'left' | 'center' | 'right'
@@ -25,6 +27,8 @@ export const current = {
 
 export const RANGE = {
   lineWidth: [1, 20, 0.5],
+  leaderLineWidth: [1, 20, 0.5],
+  balloonLineWidth: [1, 20, 0.5],
   dimLineWidth: [0.5, 20, 0.5],
   textSize: [10, 80, 1],
   hlWidth: [2, 40, 1], // highlighter can be much wider than a pen
@@ -52,11 +56,11 @@ export function dashFor(lineStyle, width) {
   return lineStyle === 'dashed' ? [Math.max(4, width * 2.5), Math.max(3, width * 1.8)] : null;
 }
 
-// A fresh style snapshot for a newly created object. `isDimension` selects the
-// thinner dimension line width.
-export function snapshot(isDimension = false) {
+// A fresh style snapshot using the requested remembered width bucket. The
+// object format stays unchanged: every object still stores only style.lineWidth.
+export function snapshotForWidth(widthStyleKey = 'lineWidth') {
   return {
-    lineWidth: isDimension ? current.dimLineWidth : current.lineWidth,
+    lineWidth: current[widthStyleKey],
     textSize: current.textSize,
     textAlign: current.textAlign,
     color: current.color,
@@ -67,6 +71,11 @@ export function snapshot(isDimension = false) {
     fillColor: current.fillColor,
     fillAlpha: current.fillAlpha,
   };
+}
+
+// Backward-compatible entry point used by all existing mark/dimension tools.
+export function snapshot(isDimension = false) {
+  return snapshotForWidth(isDimension ? 'dimLineWidth' : 'lineWidth');
 }
 
 // rgba() string for a hex fill colour at the given alpha. null → no fill.

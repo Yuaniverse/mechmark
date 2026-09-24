@@ -1,0 +1,20 @@
+
+> mechmark@0.1.9 app
+> electron .
+
+
+[mechmark] capture hotkey PrintScreen could not be registered (already in use).
+[13316:0914/161713.041:ERROR:cache_util_win.cc(20)] Unable to move the cache: 存取被拒。 (0x5)
+[13316:0914/161713.042:ERROR:cache_util_win.cc(20)] Unable to move the cache: 存取被拒。 (0x5)
+[13316:0914/161713.044:ERROR:cache_util_win.cc(20)] Unable to move the cache: 存取被拒。 (0x5)
+[13316:0914/161713.073:ERROR:disk_cache.cc(208)] Unable to create cache
+[13316:0914/161713.074:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+[13316:0914/161713.074:ERROR:disk_cache.cc(208)] Unable to create cache
+[13316:0914/161713.074:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+[13316:0914/161713.074:ERROR:disk_cache.cc(208)] Unable to create cache
+[13316:0914/161713.074:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+npm notice
+npm notice New patch version of npm available! 11.19.0 -> 11.19.1
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v11.19.1
+npm notice To update run: npm install -g npm@11.19.1
+npm notice

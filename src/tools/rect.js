@@ -47,9 +47,17 @@ export const type = {
     return null;
   },
   handles(o) { return corners(o); },
-  moveHandle(o, id, p) {
-    const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
-    const fixed = corners(o).find((c) => c.id === opp);
+  // The fixed corner is picked once per drag (kept in select.js's per-drag
+  // `drag` state), so dragging past the opposite corner flips the box instead
+  // of letting the "fixed" corner drift with the pointer.
+  moveHandle(o, id, p, env, drag) {
+    let fixed = drag?.fixed;
+    if (!fixed) {
+      const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
+      const c = corners(o).find((h) => h.id === opp);
+      fixed = { x: c.x, y: c.y };
+      if (drag) drag.fixed = fixed;
+    }
     o.x = fixed.x; o.y = fixed.y; o.w = p.x - fixed.x; o.h = p.y - fixed.y;
   },
   // Magnetic edge snap while resizing a corner (called by select.js

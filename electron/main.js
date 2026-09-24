@@ -5,9 +5,11 @@ import { app, BrowserWindow, protocol, globalShortcut, ipcMain, net, Tray, Menu,
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join, normalize, sep } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as ocr from './ocr.js';
 import * as recentStore from './recent-store.js';
+import { OpenFileQueue } from './open-file.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Repo root is the parent of electron/. All app:// URLs resolve under here.
@@ -167,9 +169,16 @@ function registerAppProtocol() {
       const headers = new Headers(res.headers);
       const ct = mimeFor(abs);
       headers.set('content-type', ct);
-      // Restrictive CSP for HTML documents. Allows the app's own bundle, inline
-      // styles (the engine uses them), and the Google Fonts CDN that index.html
-      // pulls; blocks arbitrary remote script/connect/frame sources.
+      // Restrictive CSP for HTML documents. Allows the app's own bundle and
+      // inline styles (the engine uses them) — and NOTHING remote: every source
+      // list below is self/app: only, so the renderer physically cannot reach
+      // any external origin. Fonts used to come from the Google Fonts CDN,
+      // which required https://fonts.googleapis.com in style-src/connect-src
+      // and https://fonts.gstatic.com in font-src; they are now bundled under
+      // vendor/fonts/ (see src/styles.css's @font-face block) and those three
+      // allowances have been removed. Do not re-add a remote origin here
+      // without a security review.
+      // (Script/object/frame/form sources were already fully locked down.)
       if (ct === 'text/html') {
         headers.set(
           'Content-Security-Policy',
@@ -178,10 +187,10 @@ function registerAppProtocol() {
             // wasm-unsafe-eval: the vendored libheif decoder (HEIC support)
             // compiles its embedded WASM binary at runtime.
             "script-src 'self' app: 'wasm-unsafe-eval'",
-            "style-src 'self' app: 'unsafe-inline' https://fonts.googleapis.com",
-            "font-src 'self' app: https://fonts.gstatic.com",
+            "style-src 'self' app: 'unsafe-inline'",
+            "font-src 'self' app:",
             "img-src 'self' app: data: blob:",
-            "connect-src 'self' app: https://fonts.googleapis.com https://fonts.gstatic.com",
+            "connect-src 'self' app:",
             "base-uri 'none'",
             "object-src 'none'",
             "frame-src 'none'",
@@ -308,8 +317,14 @@ function isStartOnBootEnabled() {
   try { return app.getLoginItemSettings(LOGIN_ITEM_OPTS).openAtLogin; }
   catch { return startOnBoot; }
 }
-// Register `accel` as the sole capture hotkey. Returns false if the OS/another
-// app already owns it (registration is rejected).
+// Tracks whether the CURRENT captureHotkey is actually live with the OS right
+// now (as opposed to just being the persisted/intended value) — read by the
+// get-hotkey IPC handler so the renderer can show an "unbound" state instead
+// of silently pretending a failed hotkey is working.
+let hotkeyRegistered = false;
+// Register `accel` as the sole capture hotkey. Returns { ok: true } or
+// { ok: false, reason: 'taken' | 'invalid' } so callers can tell "another app
+// owns this shortcut" apart from "this accelerator string is malformed".
 function registerHotkey(accel) {
   // register() THROWS on a malformed accelerator. Without this guard the throw
   // escapes the IPC handler after unregisterAll() has already cleared the old
@@ -324,10 +339,12 @@ function registerHotkey(accel) {
     // startCapture skips the segment entirely in that case.
     const ok = globalShortcut.register(accel, () => { triggerCapture({ hotkeyAt: Date.now() }); });
     if (!ok) console.warn(`[mechmark] capture hotkey ${accel} could not be registered (already in use).`);
-    return ok;
+    hotkeyRegistered = ok;
+    return ok ? { ok: true } : { ok: false, reason: 'taken' };
   } catch (err) {
     console.error(`[mechmark] invalid capture hotkey ${accel}:`, err.message);
-    return false;
+    hotkeyRegistered = false;
+    return { ok: false, reason: 'invalid' };
   }
 }
 
@@ -340,10 +357,32 @@ let tray = null;
 // the main window HIDES it to the tray instead of quitting the app.
 let isQuitting = false;
 let trayHintShown = false; // show the "minimized to tray" balloon only once
+let initialOpenFileRequested = false;
 function getMainWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
   return null;
 }
+
+// Explorer paths stay in this trusted process. The queue performs async
+// stat/read and keeps bytes for only one in-flight item; renderer ACK is what
+// removes that item, so a reload cannot silently lose it.
+const openFileQueue = new OpenFileQueue({
+  statFile: stat,
+  readFile,
+  sendFile(payload, requestId) {
+    const win = getMainWindow();
+    if (!win) throw new Error('main window unavailable');
+    win.webContents.send('mechmark:open-file', payload, requestId);
+  },
+  sendError(payload, requestId) {
+    const win = getMainWindow();
+    if (!win) throw new Error('main window unavailable');
+    win.webContents.send('mechmark:open-file-error', payload, requestId);
+  },
+  onResult(item, result) {
+    if (!result.ok) console.warn(`[mechmark] renderer did not open image ${item.name}`);
+  },
+});
 
 // Bring the main window back from the tray (restoring/creating as needed).
 function showMainWindow() {
@@ -431,11 +470,17 @@ function createMainWindow() {
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('[mechmark] main window loaded app://bundle/index.html');
   });
+  mainWindow.webContents.on('did-start-loading', () => { openFileQueue.rendererBecameUnavailable(); });
+  mainWindow.webContents.on('render-process-gone', () => { openFileQueue.rendererBecameUnavailable(); });
 
   // When launched at login (`--hidden`), stay in the tray instead of popping the
   // window. A manual launch (no flag) shows the window as usual.
   const startHidden = process.argv.includes('--hidden');
-  mainWindow.once('ready-to-show', () => { if (!startHidden) mainWindow.show(); });
+  mainWindow.once('ready-to-show', () => {
+    // A file-open request is an explicit foreground action and wins over the
+    // launch-at-login --hidden flag if both are present.
+    if (!startHidden || initialOpenFileRequested) mainWindow.show();
+  });
 
   // Close button (X) hides to the system tray instead of quitting, unless a real
   // quit was requested (tray "Quit" / app.quit). PRD-friendly: the global capture
@@ -480,7 +525,13 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showMainWindow());
+  // process.argv covers a cold Explorer launch. In Electron dev mode it also
+  // contains the app directory; firstOpenImagePath ignores non-image args.
+  initialOpenFileRequested = openFileQueue.enqueueArgs(process.argv);
+  app.on('second-instance', (_event, commandLine) => {
+    openFileQueue.enqueueArgs(commandLine);
+    showMainWindow();
+  });
 }
 
 app.whenReady().then(() => {
@@ -502,6 +553,9 @@ app.whenReady().then(() => {
   createTray();
 
   // Global capture hotkey (PRD §4, FR-IO-1). Phase 3 implements the overlay.
+  // registerHotkey() already updates hotkeyRegistered internally; the boot
+  // path doesn't need to branch on the result — a failed registration just
+  // leaves hotkeyRegistered false for get-hotkey to report to the renderer.
   registerHotkey(captureHotkey);
 
   // Prewarm the capture pipeline so the FIRST hotkey press isn't a cold start
@@ -540,18 +594,34 @@ app.whenReady().then(() => {
   // Renderer-initiated capture (preload: mechmarkHost.requestCapture()).
   ipcMain.on('mechmark:request-capture', () => { triggerCapture(); });
 
+  // Acknowledged main -> renderer file delivery. Restrict readiness signals
+  // to the main window so another webContents cannot drain this private queue.
+  ipcMain.on('mechmark:open-file-ready', (event) => {
+    const win = getMainWindow();
+    if (!win || event.sender !== win.webContents) return;
+    openFileQueue.rendererBecameReady();
+  });
+  ipcMain.on('mechmark:open-file-result', (event, result) => {
+    const win = getMainWindow();
+    if (!win || event.sender !== win.webContents) return;
+    openFileQueue.acknowledge(result);
+  });
+
   // Hotkey customization from the renderer.
-  ipcMain.handle('mechmark:get-hotkey', () => captureHotkey);
+  ipcMain.handle('mechmark:get-hotkey', () => ({
+    hotkey: captureHotkey, registered: hotkeyRegistered, default: DEFAULT_HOTKEY,
+  }));
   ipcMain.handle('mechmark:set-hotkey', (_e, accel) => {
-    if (typeof accel !== 'string' || !accel.trim()) return { ok: false, hotkey: captureHotkey };
+    if (typeof accel !== 'string' || !accel.trim()) return { ok: false, reason: 'invalid', hotkey: captureHotkey };
     const prev = captureHotkey;
-    if (registerHotkey(accel)) {
+    const r = registerHotkey(accel);
+    if (r.ok) {
       captureHotkey = accel;
       saveSettings();
       return { ok: true, hotkey: accel };
     }
     registerHotkey(prev); // restore the working one
-    return { ok: false, hotkey: prev };
+    return { ok: false, reason: r.reason, hotkey: prev };
   });
 
   // Launch-at-login customization from the renderer.
@@ -611,7 +681,7 @@ app.whenReady().then(() => {
   // without paying for every thumbnail up front.
   ipcMain.handle('mechmark:recent-list', () => {
     try {
-      const idx = recentStore.loadRecentIndex(recentDir());
+      const idx = { entries: recentStore.listRecentWithCopySizes(recentDir()) };
       return { ok: true, entries: idx.entries };
     } catch (err) {
       return { ok: false, error: String(err) };
@@ -702,6 +772,9 @@ app.on('will-quit', () => {
   // between). No-op if capture.js was never loaded or the helper never started.
   if (captureModule && typeof captureModule.shutdownAutoScroll === 'function') {
     try { captureModule.shutdownAutoScroll(); } catch { /* best-effort */ }
+  }
+  if (captureModule && typeof captureModule.shutdownNativeCapture === 'function') {
+    try { captureModule.shutdownNativeCapture(); } catch { /* best-effort */ }
   }
   // Kill the local-OCR helper process (electron/ocr.js), if it happens to
   // still be alive (its own 120s idle timer would eventually do this anyway,

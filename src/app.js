@@ -27,6 +27,7 @@ export class App {
     this._panning = null;
     this.cursor = { x: 0, y: 0 }; // last world cursor
     this._hoverCanvas = false; // pointer currently over the canvas
+    this.overlayDraw = null;   // optional (ctx, env) overlay drawn above tool previews
 
     this._raf = 0;
     this.env = this._makeEnv();
@@ -169,15 +170,16 @@ export class App {
     ctx.setTransform(this.dpr * zoom, 0, 0, this.dpr * zoom, this.dpr * panX, this.dpr * panY);
     this._drawGrid(ctx, W, H);
 
-    // base image
-    if (this.scene.baseImage) {
-      if (this.scene.imageHasAlpha) {
+    // base image, or a display-only preview that is never saved/exported
+    const shownImage = this.scene.previewImage || this.scene.baseImage;
+    if (shownImage) {
+      if (this.scene.previewImage || this.scene.imageHasAlpha) {
         ctx.save();
         ctx.fillStyle = this._alphaPattern();
         ctx.fillRect(0, 0, this.scene.imageSize.w, this.scene.imageSize.h);
         ctx.restore();
       }
-      ctx.drawImage(this.scene.baseImage, 0, 0, this.scene.imageSize.w, this.scene.imageSize.h);
+      ctx.drawImage(shownImage, 0, 0, this.scene.imageSize.w, this.scene.imageSize.h);
     }
 
     // objects
@@ -196,6 +198,11 @@ export class App {
 
     // active tool preview
     this.tool?.drawPreview?.(ctx, this.env);
+
+    // Ad-hoc world-space overlay owned by the UI layer rather than by a tool
+    // (e.g. the auto-trim hover preview, which is triggered from a panel button
+    // and so has no active tool of its own). main.js sets/clears it.
+    this.overlayDraw?.(ctx, this.env);
 
     // tool-specific cursor (e.g. highlighter width ring) when hovering
     if (this._hoverCanvas) this.tool?.drawCursor?.(ctx, this.cursor, this.env);

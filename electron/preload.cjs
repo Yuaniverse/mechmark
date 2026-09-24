@@ -16,12 +16,47 @@ contextBridge.exposeInMainWorld('mechmarkHost', {
   onCaptureError(cb) {
     ipcRenderer.on('mechmark:capture-error', (_e, message) => cb(message));
   },
+  // main -> renderer: a validated image chosen through Explorer "Open with".
+  // Only a basename, fixed MIME, and bytes cross the bridge; no filesystem
+  // path or general file-reading primitive is exposed to page code.
+  onOpenFile(cb, onError) {
+    if (typeof cb !== 'function') return () => {};
+    let busy = false;
+    const finish = (requestId, ok) => {
+      busy = false;
+      ipcRenderer.send('mechmark:open-file-result', { requestId, ok });
+    };
+    const handler = async (_e, payload, requestId) => {
+      if (busy) return;
+      busy = true;
+      let ok = false;
+      try { ok = (await cb(payload)) !== false; }
+      catch (err) { console.error('[mechmark] onOpenFile callback failed:', err); }
+      finally { finish(requestId, ok); }
+    };
+    const errorHandler = (_e, payload, requestId) => {
+      try { if (typeof onError === 'function') onError(payload); }
+      finally { finish(requestId, false); }
+    };
+    ipcRenderer.on('mechmark:open-file', handler);
+    ipcRenderer.on('mechmark:open-file-error', errorHandler);
+    // Main holds startup requests until this listener is installed.
+    ipcRenderer.send('mechmark:open-file-ready');
+    return () => {
+      ipcRenderer.removeListener('mechmark:open-file', handler);
+      ipcRenderer.removeListener('mechmark:open-file-error', errorHandler);
+    };
+  },
   // renderer → main: optionally trigger a capture (same as the global hotkey).
   requestCapture() {
     ipcRenderer.send('mechmark:request-capture');
   },
-  // Capture-hotkey customization. getHotkey() -> current accelerator string;
-  // setHotkey(accel) -> { ok, hotkey } (ok:false if the combo is already taken).
+  // Capture-hotkey customization.
+  // getHotkey() -> { hotkey, registered, default } — `registered` is false when
+  // the persisted hotkey failed to bind with the OS (e.g. another app owns it).
+  // setHotkey(accel) -> { ok, hotkey, reason? } — reason is 'taken' | 'invalid'
+  // when ok is false; `hotkey` is the accel that ended up live (the new one on
+  // success, the restored previous one on failure).
   getHotkey() {
     return ipcRenderer.invoke('mechmark:get-hotkey');
   },

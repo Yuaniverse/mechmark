@@ -71,10 +71,16 @@ export const type = {
 
   // Resize by dragging a corner: the dragged corner follows the pointer, the
   // opposite corner stays fixed; center and half-extents recompute.
-  moveHandle(o, id, p, env) {
-    const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
-    const c = corners(o);
-    const fixed = c.find((h) => h.id === opp);
+  // The fixed corner is picked once per drag (select.js's per-drag `drag`
+  // state), so crossing the opposite corner no longer makes it drift.
+  moveHandle(o, id, p, env, drag) {
+    let fixed = drag?.fixed;
+    if (!fixed) {
+      const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
+      const c = corners(o).find((h) => h.id === opp);
+      fixed = { x: c.x, y: c.y };
+      if (drag) drag.fixed = fixed;
+    }
     let nx = p.x, ny = p.y;
     o.cx = (fixed.x + nx) / 2;
     o.cy = (fixed.y + ny) / 2;
