@@ -9,6 +9,24 @@
 const SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const SCENE_KEYWORD = 'mechmark:scene';
 
+// Byte size of the flattened PNG, excluding only our editable-scene chunk.
+// No decoding, re-encoding or allocation of a second full image is needed.
+export function plainPngByteSize(bytes) {
+  if (!hasPngSignature(bytes)) return null;
+  let off = 8, size = 8;
+  while (off + 12 <= bytes.length) {
+    const len = readUint32BE(bytes, off);
+    const end = off + 12 + len;
+    if (end > bytes.length) return null;
+    const type = String.fromCharCode(...bytes.subarray(off + 4, off + 8));
+    const data = bytes.subarray(off + 8, off + 8 + len);
+    if (!(type === 'iTXt' && readKeyword(data)?.keyword === SCENE_KEYWORD)) size += len + 12;
+    if (type === 'IEND') return size;
+    off = end;
+  }
+  return null;
+}
+
 function hasPngSignature(bytes) {
   if (!bytes || bytes.length < 8) return false;
   for (let i = 0; i < 8; i++) if (bytes[i] !== SIG[i]) return false;

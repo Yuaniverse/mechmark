@@ -5,6 +5,8 @@
 // module is a complete no-op and the layout stays byte-for-byte identical to
 // before this feature existed (the <div id="filmstrip"> stays [hidden]).
 
+import { formatBytes } from './copy-panel.js';
+
 const COLLAPSE_KEY = 'mechmark.filmstrip.collapsed';
 
 function readCollapsedPref() {
@@ -164,6 +166,15 @@ export function initFilmstrip({ recent, toast }) {
     setLoading(node, entry.id === busyId);
 
     const meta = node.querySelector('.film-meta');
+    let size = meta.querySelector('.film-size');
+    if (!size) {
+      size = document.createElement('span');
+      size.className = 'film-size';
+      meta.appendChild(size);
+    }
+    size.textContent = `· 約 ${formatBytes(entry.copyBytes)}`;
+    size.title = 'App 產生的原尺寸 PNG 大小；貼到 Outlook 或另存後可能變大';
+    node.title = `${entry.name || ''}\n${formatTime(entry.createdAt)}\n原尺寸複製：約 ${formatBytes(entry.copyBytes)}`;
     let badge = meta.querySelector('.film-badge');
     if (entry.objectCount > 0) {
       if (!badge) {

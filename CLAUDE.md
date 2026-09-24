@@ -29,6 +29,62 @@ npm run dist       # electron-builder --win
 APP_BUILDER_TMP_DIR="<repo>\.build-tmp" npx electron-builder --win
 ```
 
+### Packaging on the WNC build machine (state as of 2026-08-21 13:54)
+
+Plain `npm run dist` works again — full run (download → nsis → portable) verified at
+13:53–13:54 on 2026-08-21, producing `MechMark Setup 0.1.9.exe` (67.6 MB) and
+`MechMark Portable 0.1.9.exe` (67.4 MB). Use it as the default.
+
+**Fallback command when the Electron download fails** (skips all downloads):
+```powershell
+npx electron-builder --win "-c.electronDist=node_modules/electron/dist"
+```
+The `-c.xxx=yyy` argument must be wrapped in double quotes in PowerShell, otherwise it is
+split into `-c` + value and electron-builder treats the value as a config file path
+(ENOENT). Append ` portable` before the `-c` flag to build the portable target only.
+
+Two blockers dominated 2026-07-30 → 2026-08-21; both are currently clear, but they are
+environmental, not code, so expect them to come back:
+
+1. **Electron zip download** — `Client network socket disconnected before secure TLS
+   connection was established` during packaging. The corporate firewall resets the TLS
+   handshake to `release-assets.githubusercontent.com`; `registry.npmmirror.com` is also
+   blocked, so `ELECTRON_BUILDER_BINARIES_MIRROR` does not help. **Intermittent** — on
+   2026-08-21 it failed at 10:53 and 13:42 but succeeded at 10:52 and 13:53. Workaround
+   is the `-c.electronDist` fallback above.
+2. **nsis target** — `NsisTarget.computeScriptAndSignUninstaller` → `spawn EPERM`, i.e.
+   endpoint protection (Trend Micro Apex One / Cortex XDR) refusing to *execute* the
+   freshly compiled uninstaller stub. Creating and signing new exes was never blocked,
+   only executing them, which is why the `portable` target kept working throughout.
+   `APP_BUILDER_TMP_DIR=<repo>\.build-tmp` did **not** help.
+
+   **Correlates with machine uptime, not with any policy change.** IT confirmed they
+   changed nothing. Boot history vs build history on this machine:
+   | boot | build attempt | uptime | result |
+   |---|---|---|---|
+   | 2026-07-31 09:58 | 2026-08-14 | ~14 d | EPERM |
+   | 2026-08-17 09:32 | 2026-08-17 11:43 | ~2 h | OK (Setup + Portable) |
+   | — | 2026-08-21 10:56 / 11:31 | ~4 d | EPERM |
+   | 2026-08-21 11:45 | 2026-08-21 13:50 → 13:54 | ~2 h | OK (repeated 3×) |
+
+   Direct reproducer that tracks the same state: copy the cached
+   `%LOCALAPPDATA%\electron-builder\Cache\nsis-*\elevate.exe` to a freshly created path
+   and try to execute it. Access denied while EPERM is active; ran fine at 13:56 after
+   the reboot. **If nsis dies with EPERM, reboot and retry before doing anything else.**
+
+**Cleanup after an nsis failure:** delete the truncated `dist\MechMark Setup <ver>.exe`
+(~0.25 MB) and `dist\mechmark-<ver>-x64.nsis.7z`, so a broken installer is never shipped.
+
+**Verifying a build — do not trust the log alone:** list `dist\*.exe` and check both
+`LastWriteTime` (must be the current run) and size (a good build is ~67 MB; a failed nsis
+leaves a ~0.25 MB stub). `dist/` keeps artifacts from every past release, and a stale
+same-version file is easy to mistake for a fresh one. Version comes from `package.json`
+`version` — bump it before building or the new build overwrites the artifacts of that
+version.
+
+`build.files` only ships `electron/`, `src/`, `vendor/`, `index.html` — anything added
+outside those paths will not make it into the packaged app.
+
 No test runner or linter is configured. There is no build step for the web layer — ES modules are served directly from `src/`.
 
 ## Architecture
@@ -45,6 +101,12 @@ src/
   style.js       — Current-style singleton (lineWidth, color, textSize, etc.) + per-object snapshot
   geom.js        — Pure geometry utilities (sub, add, norm, perp, distToSegment, circleFrom3Points…)
   io.js          — Export: renderToCanvas → copyToClipboard / savePNG; loadImageInto scene
+  trim.js        — 裁掉透明邊: one-shot auto-trim of transparent margins. Computes the
+                   keep-rect (opaque pixels ∪ annotation bounds — pixels alone would be
+                   undone by renderToCanvas growing back out to cover stray annotations)
+                   and hands it to crop.js's exported doCrop(). Not a tool: no mode, no
+                   parameters, undone by one Ctrl+Z. Driven from the 去背 panel button
+                   or Shift+X; deliberately NOT surfaced on the 裁切 tool.
 
   tools/
     select.js    — Selection, drag, handle editing, box-select
@@ -136,6 +198,8 @@ All drawing is in **world space**. `App._render()` installs `transform = dpr * z
 
 `scene.commit()` must be called **before** any mutation. It pushes a JSON snapshot of the whole object list. `scene.undo()` pops the last snapshot and restores. The undo stack is capped at 200.
 
+In-place edits that continue after their `scene.commit()` (drags, held arrow-key nudges) must call `scene.notifyChanged()` once the object reaches its final state; otherwise autosave only sees the pre-edit commit and can store a stale position. Uncommitted image previews go in `scene.previewImage` (drawn by App only; never saved, copied, exported or snapshotted), never by swapping `scene.baseImage`.
+
 `App.deleteSelection(afterRemove?)` takes an optional callback invoked with the removed objects, after `scene.remove()` but under the same commit — use this to fold a related mutation (e.g. balloon renumbering on Shift+Delete) into the same undo step as the delete, rather than issuing a second `scene.commit()`.
 
 ### Two-stage small-dimension degrade (FR-DIM-SMALL)
@@ -144,7 +208,13 @@ All drawing is in **world space**. `App._render()` installs `transform = dpr * z
 
 ### Electron shell specifics
 
-The app:// scheme serves the repo root over a privileged custom protocol so ES modules load correctly in Electron (file:// won't work with `type: "module"`). The main process registers `app://bundle/` → repo root. CSP is set on HTML responses. The preload (`preload.cjs`) uses `contextBridge` to expose `window.mechmarkHost` to the renderer. Closing the window hides to the system tray; only "Quit" from the tray menu actually exits. The capture hotkey (`electron/capture.js`) is a separate phase — the current code stubs it with a dynamic import guard so the app runs without it.
+The app:// scheme serves the repo root over a privileged custom protocol so ES modules load correctly in Electron (file:// won't work with `type: "module"`). The main process registers `app://bundle/` → repo root. CSP is set on HTML responses. The preload (`preload.cjs`) uses `contextBridge` to expose `window.mechmarkHost` to the renderer. Closing the window hides to the system tray; only "Quit" from the tray menu actually exits.
+
+Normal Windows screenshots use `electron/native-capture.js` + a persistent Windows PowerShell helper (`native-capture.ps1`) that calls GDI BitBlt on demand and returns opaque BGRA frames over binary stdio. It captures only on request; no background screenshot is stored. `screen.dipToScreenRect()` converts each Electron display's DIP bounds to native pixel rectangles. The existing capture-prewarm setting keeps this helper alive (one discarded-pixel warm-up); off means on-demand start and idle shutdown. Any helper error/timeout falls back to the original `desktopCapturer` path with a retry cooldown. Direct long capture stays on Electron; switching a native normal overlay to long mode resolves its Electron screen source lazily and guards against stale sessions.
+
+`native-capture.ps1` must be listed in `build.asarUnpack`: external PowerShell cannot read `app.asar`. The JS wrapper maps its packaged path to `app.asar.unpacked`. Do not remove either half of that contract. `MECHMARK_CAPTURE_BACKEND=electron` is a process-local test override for comparing the old path; never set it globally.
+
+Capture latency logs distinguish a main-process show request from renderer readiness. `overlay:painted` means the JPEG decoded and two animation frames elapsed; it is not proof of physical monitor presentation. On the two-display acceptance machine, controlled renderer acknowledgement was about 0.2–0.4s native versus 0.8–1.1s Electron. Full validation and known gaps are documented in `dev/capture-latency-harness/README.md`.
 
 ## Adding a new tool
 
@@ -159,17 +229,10 @@ The `linear.js` tool is the canonical reference; copy its structure for new dime
 
 每次新增功能時，必須審慎考慮如何把功能塞進既有 UI（工具列、side rail、選單等），優先保持版面簡潔，避免為了塞入新功能而讓介面變擁擠或破壞既有排版邏輯。動手實作前先想清楚放置位置與呈現方式，而不是先做完功能再回頭硬塞進 UI。
 
-## 預設工作模式：Orchestrator
+## 預設工作模式：單一模型
 
-你預設使用 Orchestrator 模式：
-- 你負責整體規劃、任務拆解、委派與最終審核
-- 執行細節一律委派給 worker（Sonnet 5）或 scout（Haiku）子代理
-- 每個子任務要有明確驗收標準
-- 盡量平行委派加速
+預設由目前主 session 直接規劃、執行、測試與審核，不啟用 Orchestrator，也不委派 worker 或 scout 子代理。
 
-除非我明確說「切換成單一模型模式」或「直接執行」，否則都用這個模式。
+只有當我明確要求「使用 Orchestrator」、「使用子代理」、「委派」或「平行代理」時，才可啟用多代理分工。
 
-### 委派紀律
-- 委派會操作桌面/程序的任務（E2E 等）：任務書必須要求「清理只准 Stop-Process -Id <PID>，禁止 taskkill /IM 或按名稱整批終止」，測試瀏覽器必須用獨立 --user-data-dir。
-- 子代理回報「環境不支援／既有限制」時，orchestrator 必須先用歷史成功紀錄交叉查核再採信，不可直接照單全收。
-- 涉及螢幕擷取/輸入注入的功能：單元測試通過不代表完成，必須經真人實測驗收才能收尾。
+涉及螢幕擷取／輸入注入的功能：單元測試通過不代表完成，仍必須經真人實測驗收才能收尾。

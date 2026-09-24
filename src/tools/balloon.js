@@ -22,8 +22,19 @@ function radiusFor(ctx, o) {
   const tw = o.text ? measureLabel(ctx, String(o.text), fs) : 0;
   return Math.max(fs * 0.95, tw / 2 + fs * 0.5);
 }
-// ctx-free estimate for bounds/hit-test (measureLabel needs a ctx).
+// ctx-free estimate, kept as the minimum hit/bounds radius (and the fallback
+// when no canvas is available, e.g. headless tests).
 const radiusEstimate = (o) => o.style.textSize * 1.25 + (String(o.text || '').length > 2 ? o.style.textSize * 0.4 : 0);
+
+// Radius used for bounds/hit-test: never smaller than the drawn ring, so a long
+// part code is fully included in export and selection. Uses a private
+// measuring canvas so it never touches the live canvas's font state.
+let measureCtx = null;
+function extentRadius(o) {
+  if (!measureCtx && typeof document !== 'undefined') measureCtx = document.createElement('canvas')?.getContext?.('2d') || null;
+  const drawn = measureCtx?.measureText ? radiusFor(measureCtx, o) : 0;
+  return Math.max(radiusEstimate(o), drawn) + (o.style.lineWidth || 0) / 2;
+}
 
 // A balloon's label only "counts" as a number when it's a bare positive
 // integer (matches the old nextNumber() rule) — non-numeric labels (e.g. a
@@ -107,14 +118,14 @@ function render(ctx, o, env, { ghost = false } = {}) {
 export const type = {
   draw(ctx, o, env) { render(ctx, o, env); },
   bounds(o) {
-    const r = radiusEstimate(o), c = o.center;
+    const r = extentRadius(o), c = o.center;
     const pts = [{ x: c.x - r, y: c.y - r }, { x: c.x + r, y: c.y + r }];
     if (o.arrow && o.target) pts.push(o.target);
     return bboxOf(pts);
   },
   hitTest(o, p, env) {
     for (const h of type.handles(o)) if (dist(h, p) <= env.px(7)) return { part: 'handle', id: h.id };
-    if (dist(p, o.center) <= radiusEstimate(o) + env.px(2)) return { part: 'body' };
+    if (dist(p, o.center) <= extentRadius(o) + env.px(2)) return { part: 'body' };
     if (o.arrow && o.target && distToSegment(p, o.center, o.target) <= env.px(6)) return { part: 'body' };
     return null;
   },
@@ -167,7 +178,7 @@ export const tool = {
     const target = arrow ? { ...st.down } : null;
     reset();
     const num = String(nextNumber(env.scene));
-    const base = { kind: 'balloon', style: style.snapshot(false), center, target, arrow };
+    const base = { kind: 'balloon', style: style.snapshotForWidth('balloonLineWidth'), center, target, arrow };
     // Shared by onCommit/onCancel: commit the balloon, then record its final
     // number for the next auto-number and flag a manual duplicate (the check
     // must run AFTER addObject so the new balloon is in scene.objects too).
@@ -190,7 +201,7 @@ export const tool = {
   drawPreview(ctx, env) {
     if (!st) return;
     const arrow = st.moved && dist(st.down, st.cur) > DRAG_MIN;
-    render(ctx, { style: style.snapshot(false), center: st.cur, target: arrow ? st.down : null, arrow, text: String(nextNumber(env.scene)) }, env, { ghost: true });
+    render(ctx, { style: style.snapshotForWidth('balloonLineWidth'), center: st.cur, target: arrow ? st.down : null, arrow, text: String(nextNumber(env.scene)) }, env, { ghost: true });
   },
 };
 
@@ -236,4 +247,4 @@ export const api = {
   },
 };
 
-export default { id: 'balloon', hotkey: 'b', icon: 'ic-balloon', label: '球標', group: 3, isDimension: false, tool, type, api };
+export default { id: 'balloon', hotkey: 'b', icon: 'ic-balloon', label: '球標', group: 3, isDimension: false, widthStyleKey: 'balloonLineWidth', tool, type, api };

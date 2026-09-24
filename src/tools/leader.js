@@ -96,7 +96,7 @@ let st = null;
 const reset = () => { st = null; };
 
 function makeObj(s) {
-  return { kind: 'leader', style: style.snapshot(true), tip: { ...s.tip }, elbow: { ...s.elbow }, shoulderEnd: { ...s.shoulderEnd }, text: '' };
+  return { kind: 'leader', style: style.snapshotForWidth('leaderLineWidth'), tip: { ...s.tip }, elbow: { ...s.elbow }, shoulderEnd: { ...s.shoulderEnd }, text: '' };
 }
 
 export const tool = {
@@ -124,12 +124,12 @@ export const tool = {
   drawPreview(ctx, env) {
     if (!st) return;
     if (st.stage === 1 && st._preview) {
-      strokePath(ctx, [st.tip, st._preview], { color: style.current.color, width: style.current.dimLineWidth });
-      drawIsoArrow(ctx, st.tip, angleOf(sub(st.tip, st._preview)), arrowLen(style.current.dimLineWidth), style.current.color);
+      strokePath(ctx, [st.tip, st._preview], { color: style.current.color, width: style.current.leaderLineWidth });
+      drawIsoArrow(ctx, st.tip, angleOf(sub(st.tip, st._preview)), arrowLen(style.current.leaderLineWidth), style.current.color);
     } else if (st.stage === 2) {
       render(ctx, makeObj(st), env);
     }
   },
 };
 
-export default { id: 'leader', hotkey: 'l', icon: 'ic-leader', label: '引線註解', group: 2, isDimension: true, tool, type };
+export default { id: 'leader', hotkey: 'l', icon: 'ic-leader', label: '引線註解', group: 2, isDimension: false, widthStyleKey: 'leaderLineWidth', tool, type };

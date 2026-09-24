@@ -25,6 +25,9 @@ export class Scene {
     this.baseImage = null;   // HTMLImage/Canvas of the captured screenshot
     this.imageSize = null;   // { w, h } in world px
     this.imageHasAlpha = false; // true if baseImage carries transparency (background removed)
+    // Display-only image for an uncommitted preview (e.g. background removal).
+    // Never saved, exported, copied or snapshotted: those always use baseImage.
+    this.previewImage = null;
     this._undo = [];
     this._redo = [];
     this._onChange = new Set();
@@ -53,8 +56,14 @@ export class Scene {
     this.baseImage = snap.image;
     this.imageSize = snap.size;
     this.imageHasAlpha = !!snap.alpha;
+    this.previewImage = null;
     this._emit();
   }
+
+  // Announce an in-place edit that happened after its commit() snapshot, such
+  // as the final position of a drag. Listeners (autosave, copy size, UI) then
+  // see the finished state instead of only the pre-edit commit notification.
+  notifyChanged() { this._emit(); }
 
   // Capture a snapshot for undo BEFORE a mutation.
   commit() {
@@ -100,6 +109,7 @@ export class Scene {
   reset() {
     this.objects = [];
     this._objectsById.clear();
+    this.previewImage = null;
     this._undo = [];
     this._redo = [];
     this._emit();
@@ -109,6 +119,7 @@ export class Scene {
     this.baseImage = img;
     this.imageSize = { w, h };
     this.imageHasAlpha = hasAlpha;
+    this.previewImage = null;
     this._emit();
   }
 

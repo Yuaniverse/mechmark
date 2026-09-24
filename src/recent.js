@@ -18,14 +18,16 @@ import { sceneToPngBlob, sceneToThumbBlob } from './io.js';
 // pay for it once the user actually stops interacting.
 const SAVE_DEBOUNCE_MS = 2000;
 
-export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
+export function initRecent({ scene, loadFromBlob, getFilename, toast, encodeScene = null }) {
   const host = () => window.mechmarkHost?.recent;
   const available = !!window.mechmarkHost?.recent;
 
   let currentId = null;   // history entry id backing the live scene, null = not yet created
   let dirty = false;      // scene has changed since the last successful save
-  let saving = false;     // a save is currently in flight (doSave running)
-  let pending = false;    // another save was requested while one was in flight
+  let changeRevision = 0; // prevents an older save from clearing newer edits
+  let saveQueueDepth = 0; // queued + in-flight saves; used by flush() to await full drain
+  let saveTail = Promise.resolve(true); // serial save queue, always resolves to a success boolean
+  let generation = 0;    // changes whenever the live scene is attached to a different history entry
   let timer = null;       // debounce timer handle
   // Sticky after the first failed save this session — avoids re-attempting
   // (and re-toasting) on every subsequent scene change once persistence is
@@ -57,25 +59,40 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
     return blob ? toBytes(blob) : null;
   }
 
+  async function prepareSaveBytes(isNew) {
+    if (encodeScene) return encodeScene({ scene, isNew });
+    const [pngBlob, thumbBlob, origBytes] = await Promise.all([
+      sceneToPngBlob(scene),
+      sceneToThumbBlob(scene),
+      isNew ? captureOrigBytes() : Promise.resolve(null),
+    ]);
+    return {
+      png: await toBytes(pngBlob),
+      thumb: await toBytes(thumbBlob),
+      orig: origBytes,
+    };
+  }
+
   // Renders the scene to PNG/thumb bytes and hands them to the host. `nameOverride`
   // lets beginNew() pin the name it was called with rather than relying on
   // getFilename() already having been updated by the time this runs.
   async function doSave(nameOverride) {
-    if (!available || saveFailed) return;
+    if (!available) return true;
+    if (saveFailed) return false;
     // Insurance against noteRestored()'s leftover debounce timer (and any
     // other spurious scheduleSave() firing): if we already have a backing
     // entry and nothing has changed since it was last written, there is
     // nothing to do. beginNew() always sets dirty = true before calling
     // runSave(), so this can never swallow the "mint a brand-new entry"
     // path — only the "re-save an unchanged existing entry" path.
-    if (!dirty && currentId != null) return;
+    if (!dirty && currentId != null) return true;
     // Never create a history entry for an empty scene (e.g. right after
     // scene.reset(), before a new image has landed). beginNew() may have just
     // set currentId = null for this call to bail out here (e.g. the scene was
     // cleared without a replacement image landing yet) — that null is part of
     // the state onChanged subscribers observe via `currentId`, so it must be
     // announced here too, same as the success path below.
-    if (!scene.baseImage && !scene.objects.length) { dirty = false; emitChanged(); return; }
+    if (!scene.baseImage && !scene.objects.length) { dirty = false; emitChanged(); return true; }
 
     // Snapshot everything this save round needs to write BEFORE the first
     // await. sceneToPngBlob/sceneToThumbBlob take ~50-150ms, and during that
@@ -88,22 +105,20 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
     // old entry's real last edit is lost. Snapshotting up front pins this
     // save to the entry it was actually scheduled for.
     const entryId = currentId;
+    const entryGeneration = generation;
+    const entryRevision = changeRevision;
     const isNew = entryId == null;
     const name = nameOverride ?? getFilename();
     const w = scene.imageSize?.w || 0;
     const h = scene.imageSize?.h || 0;
     const objectCount = scene.objects.length;
 
-    const [pngBlob, thumbBlob, origBytes] = await Promise.all([
-      sceneToPngBlob(scene),
-      sceneToThumbBlob(scene),
-      isNew ? captureOrigBytes() : Promise.resolve(null),
-    ]);
+    const encoded = await prepareSaveBytes(isNew);
     const payload = {
       id: entryId,
-      png: await toBytes(pngBlob),
-      thumb: await toBytes(thumbBlob),
-      orig: origBytes,
+      png: encoded.png,
+      thumb: encoded.thumb,
+      orig: encoded.orig,
       name,
       w,
       h,
@@ -114,37 +129,45 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
     catch (err) { res = { ok: false, error: err?.message }; }
     if (!res || !res.ok) {
       if (!saveFailed) { saveFailed = true; toast?.('截圖歷史存檔失敗', true); }
-      return;
+      return false;
     }
     // Only claim the result (and mark clean) if nothing re-pointed the live
     // scene at a different entry while we were awaiting above — otherwise
     // we'd stomp a newer currentId set by beginNew()/noteRestored() with
     // this stale save's id, and/or wrongly mark a fresh, not-yet-saved
     // scene as dirty = false just because an unrelated older save finished.
-    if (entryId === currentId) {
+    if (entryGeneration === generation && entryId === currentId) {
       currentId = res.entry?.id ?? currentId;
-      dirty = false;
+      if (entryRevision === changeRevision) dirty = false;
     }
     emitChanged();
+    return true;
   }
 
-  // Serializes concurrent save requests — if a save is already running when
-  // another is requested (e.g. flush() called mid-autosave), remember that
-  // with `pending` and re-run once the in-flight save settles, rather than
-  // firing two overlapping writes that could race on entry creation/order.
-  async function runSave(nameOverride) {
-    if (saving) { pending = true; return; }
-    saving = true;
-    try { await doSave(nameOverride); }
-    finally {
-      saving = false;
-      if (pending) { pending = false; await runSave(); }
-    }
+  // Every caller gets a promise for its position in the serial queue. In
+  // particular flush() called during an in-flight save now waits until the
+  // complete queue drains instead of returning immediately after setting a
+  // boolean flag. All failures resolve false so destructive callers can stop.
+  function runSave(nameOverride) {
+    saveQueueDepth++;
+    const task = saveTail.then(async () => {
+      try { return await doSave(nameOverride); }
+      catch (err) {
+        if (!saveFailed) { saveFailed = true; toast?.('截圖歷史存檔失敗', true); }
+        console.error('[mechmark] recent save failed:', err);
+        return false;
+      } finally {
+        saveQueueDepth--;
+      }
+    });
+    saveTail = task;
+    return task;
   }
 
   function scheduleSave() {
     if (!available || saveFailed) return;
     dirty = true;
+    changeRevision++;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => { timer = null; runSave(); }, SAVE_DEBOUNCE_MS);
   }
@@ -164,9 +187,11 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
     // right away, and so the pristine `orig` capture is grabbed before any
     // annotation touches it.
     beginNew(name) {
+      generation++;
       currentId = null;
       dirty = true;
-      if (!available) return Promise.resolve();
+      changeRevision++;
+      if (!available) return Promise.resolve(true);
       if (timer) { clearTimeout(timer); timer = null; }
       return runSave(name);
     },
@@ -175,6 +200,7 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
     // exactly what's on disk for `id`, so mark it clean rather than treating
     // the restore itself as a pending edit.
     noteRestored(id) {
+      generation++;
       currentId = id;
       dirty = false;
       // loadFromBlob() (scene.reset() + loadImageInto(), called just before
@@ -186,7 +212,6 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
       // would also no-op it by then, but clearing the timer here means it
       // never even fires.
       if (timer) { clearTimeout(timer); timer = null; }
-      pending = false;
       // currentId is part of the state onChanged subscribers observe (e.g.
       // the filmstrip's active-item highlight), so any change to it must be
       // announced here rather than leaving callers to remember to refresh
@@ -208,15 +233,28 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
     // next base image load re-attaches naturally via beginNew().
     detach() {
       if (timer) { clearTimeout(timer); timer = null; }
+      generation++;
       currentId = null;
       dirty = false;
       emitChanged();
     },
 
     async flush() {
-      if (!dirty || !available) return;
-      if (timer) { clearTimeout(timer); timer = null; }
-      await runSave();
+      if (!available) return true;
+      // Re-check after every await: the scene may emit while an earlier save
+      // is blocked in encoding/IPC. That older save intentionally leaves
+      // dirty=true via the revision guard, so flush must schedule another save
+      // before reporting that it is safe for a caller to replace the scene.
+      for (;;) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (saveFailed) return false;
+        if (saveQueueDepth) {
+          if (await saveTail === false) return false;
+          continue;
+        }
+        if (!dirty) return true;
+        if (await runSave() === false) return false;
+      }
     },
 
     // which: 'scene' reattaches to the existing entry (further edits keep
@@ -227,7 +265,7 @@ export function initRecent({ scene, loadFromBlob, getFilename, toast }) {
       if (!available) return false;
       // Flush whatever the user was just doing to ITS entry before swapping
       // the live scene out from under it.
-      await api.flush();
+      if (await api.flush() === false) return false;
       let bytes;
       try { bytes = await host()?.read(id, which); } catch { bytes = null; }
       if (!bytes) { toast?.('讀取失敗', true); return false; }

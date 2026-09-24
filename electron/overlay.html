@@ -114,6 +114,9 @@
     /* Floating toolbar shown while scroll-capturing. */
     #scroll-toolbar {
       position: fixed;
+      box-sizing: border-box;
+      width: max-content;
+      max-width: calc(100vw - 16px);
       display: none; /* toggled to flex via JS */
       align-items: center;
       gap: 10px;
@@ -139,9 +142,13 @@
     }
     #scroll-toolbar #st-warn {
       color: #ffb454;
-      white-space: nowrap;
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
     #scroll-toolbar button {
+      flex-shrink: 0;
+      white-space: nowrap;
       appearance: none;
       -webkit-appearance: none;
       border: 1px solid rgba(255, 255, 255, 0.18);
@@ -217,6 +224,7 @@
   <div id="hint">Drag to select a region &nbsp;·&nbsp; Esc or right-click to cancel<br />按 L 切換長截圖模式</div>
   <video id="cap-video" muted autoplay playsinline style="display:none"></video>
   <script src="./scroll-stitch.js"></script>
+  <script src="./scroll-policy.js"></script>
   <script src="./overlay.js"></script>
 </body>
 </html>

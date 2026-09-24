@@ -55,6 +55,20 @@ import { SCROLL_DEBUG, scrollDebugLog, scrollDebugDir } from './main.js';
 // wheel-inject.js's module doc for the full API/lifecycle contract). No
 // circular-import hazard: wheel-inject.js depends on nothing in this repo.
 import * as wheelInject from './wheel-inject.js';
+import * as nativeCapture from './native-capture.js';
+
+let nativeRetryAfter = 0;
+let nativeWarmup = null;
+function useNativeCapture() {
+  return process.platform === 'win32' && process.env.MECHMARK_CAPTURE_BACKEND !== 'electron' && Date.now() >= nativeRetryAfter;
+}
+function nativeFailed(error) {
+  nativeRetryAfter = Date.now() + 60000;
+  nativeCapture.shutdown();
+  console.warn('[mechmark] native capture unavailable; using Electron:', error.message);
+}
+export function shutdownNativeCapture() { nativeCapture.shutdown(); }
+
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -198,9 +212,28 @@ async function makeShotAsync(d, image, sourceId) {
  * Enumerate displays and capture each at native (device-pixel) resolution.
  * Returns { displays, byDisplayId: Map<display.id(number), shot> }.
  */
-async function captureDisplays() {
+async function captureDisplays({ legacy = false } = {}) {
   const t0 = Date.now();
   const displays = screen.getAllDisplays();
+  if (!legacy && useNativeCapture()) {
+    try {
+      if (nativeWarmup) await nativeWarmup;
+      const rects = displays.map(d => screen.dipToScreenRect(null, d.bounds));
+      const frames = await nativeCapture.captureRects(rects);
+      const capturedAt = Date.now();
+      const byDisplayId = new Map();
+      for (let i = 0; i < displays.length; i++) {
+        const f = frames[i];
+        const image = nativeImage.createFromBitmap(f.data, { width: f.width, height: f.height });
+        if (image.isEmpty()) throw new Error('Empty native screenshot');
+        byDisplayId.set(displays[i].id, makeShot(displays[i], image, null));
+      }
+      return { displays, byDisplayId, timing: { sources: capturedAt - t0, encode: Date.now() - capturedAt, backend: 'windows' } };
+    } catch (error) {
+      previews.clear();
+      nativeFailed(error);
+    }
+  }
 
   // desktopCapturer thumbnailSize must be large enough to hold the largest
   // display at its native (device-pixel) resolution, else the screenshot is
@@ -371,6 +404,7 @@ function armAndShow(rec, shot) {
   rec.active = true;
   const payload = {
     shotUrl: shot.shotUrl,
+    shotId: shot.shotId,
     width: shot.width,
     height: shot.height,
     scaleFactor: shot.scaleFactor,
@@ -552,10 +586,24 @@ function installIpc() {
   // against any stray getDisplayMedia() call) is rejected with callback(null),
   // which makes the renderer's getDisplayMedia() promise reject so it falls
   // back to the IPC grab-frame loop.
-  electronSession.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+  electronSession.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     const wc = webContents.fromFrame(request.frame);
     if (session && session.scrollRec && wc && wc.id === session.scrollRec.win.webContents.id) {
-      callback({ video: { id: session.scrollRec.shot.sourceId, name: 'MechMark' } });
+      const rec = session.scrollRec;
+      const ownerSession = session;
+      const ownerShot = rec.shot;
+      // A normal native screenshot can switch to long capture with L. Resolve
+      // its real Electron source lazily, never guess a screen source id.
+      if (!rec.shot.sourceId) {
+        try {
+          const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+          if (session !== ownerSession || session.scrollRec !== rec || rec.shot !== ownerShot) { callback(null); return; }
+          const src = sources.find(s => s.display_id === String(rec.shot.displayId));
+          if (!src) { callback(null); return; }
+          rec.shot.sourceId = src.id;
+        } catch { callback(null); return; }
+      }
+      callback({ video: { id: rec.shot.sourceId, name: 'MechMark' } });
     } else {
       callback(null);
     }
@@ -574,6 +622,16 @@ function installIpc() {
         rec.win.webContents.send('overlay:arm', payload);
         positionAndShow(rec, bounds);
       }
+    }
+  });
+
+  ipcMain.on('overlay:painted', (event, shotId) => {
+    if (!session) return;
+    const rec = session.active.find(r => r.win && r.win.webContents === event.sender && r.shot?.shotId === shotId);
+    if (!rec) return;
+    session.painted.add(shotId);
+    if (session.painted.size === session.active.length) {
+      console.log(`[mechmark] capture ready: backend=${session.timing.backend || 'electron'}, request-to-painted=${Date.now() - session.requestedAt}ms (renderer paint acknowledgement)`);
     }
   });
 
@@ -738,7 +796,7 @@ function installIpc() {
    * always restore the overlay's region afterward. Returns a plain number
    * hwnd, or null if no usable (non-overlay) window could be resolved.
    */
-  async function resolvePostWheelTarget(overlayHwnd, physical) {
+  async function resolvePostWheelTarget(overlayHwnd, physical, isLive) {
     let hwnd = 0;
     try {
       hwnd = Number(await wheelInject.resolveWindowAt(physical.x, physical.y)) || 0;
@@ -746,6 +804,8 @@ function installIpc() {
       scrollDebugLog(`[main] resolvePostWheelTarget: resolveWindowAt failed: ${err && err.message}`);
       hwnd = 0;
     }
+    // Cancelled while waiting: do not restart the helper for a retry.
+    if (!isLive()) return null;
     if (!hwnd || (overlayHwnd && hwnd === overlayHwnd)) {
       scrollDebugLog(`[main] resolvePostWheelTarget: initial resolve=${hwnd} looks like the overlay itself (or none) — punching hole and retrying`);
       if (overlayHwnd) {
@@ -757,6 +817,7 @@ function installIpc() {
         };
         try {
           await wheelInject.punchHole(overlayHwnd, hole);
+          if (!isLive()) return null; // finally below still restores the overlay region
           try {
             hwnd = Number(await wheelInject.resolveWindowAt(physical.x, physical.y)) || 0;
           } catch (err) {
@@ -798,7 +859,8 @@ function installIpc() {
    * every tick — but it no longer leaves the cursor stranded at the anchor
    * for the rest of the capture session the way the plain sequence did.
    */
-  async function runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP) {
+  async function runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP, isLive) {
+    if (!isLive()) return { ok: false };
     if (overlayHwnd) {
       const hole = {
         left: physical.x - AUTO_SCROLL_HOLE_HALF_PX,
@@ -817,6 +879,12 @@ function installIpc() {
       }
     }
     try {
+      // The capture may have ended while the hole was being punched. Never
+      // move the real cursor or scroll the user's window after cancellation.
+      if (!isLive()) {
+        scrollDebugLog('[main] auto-scroll-tick[legacy] skipped: session ended');
+        return { ok: false };
+      }
       await wheelInject.wheelTickPreservingCursor(notches, physical.x, physical.y);
       scrollDebugLog('[main] auto-scroll-tick[legacy] wheelTickPreservingCursor ok');
       return { ok: true, anchorDIP };
@@ -862,7 +930,14 @@ function installIpc() {
   // unconditionally for this (and, per overlay.js's own bookkeeping, every
   // subsequent) tick, to distinguish "genuinely reached the bottom" from
   // "this target silently ignores PostMessage'd wheel events".
-  ipcMain.handle('overlay:auto-scroll-tick', async (event, payload) => {
+  // A late cleanup command can lazily restart the helper after endSession()
+  // already stopped it. Stop it again only while no capture session exists;
+  // a newer session owns its helper and will shut it down itself.
+  function stopHelperIfIdle() {
+    if (!session) wheelInject.shutdown();
+  }
+
+  async function autoScrollTick(event, payload) {
     // [scroll-debug] logged unconditionally (scrollDebugLog is itself a
     // cheap no-op unless MECHMARK_SCROLL_DEBUG is set) so the FULL guard
     // chain below is visible in the session log even when a guard rejects
@@ -874,6 +949,10 @@ function installIpc() {
       return { ok: false };
     }
     const rec = session.scrollRec;
+    // Every await below can outlive this capture (Esc/Cancel/Done). Only the
+    // session that started this tick may inject input.
+    const ownerSession = session;
+    const isLive = () => session === ownerSession && ownerSession.scrollRec === rec;
     if (event.sender !== rec.win.webContents) {
       scrollDebugLog('[main] overlay:auto-scroll-tick reject: sender mismatch');
       return { ok: false };
@@ -934,53 +1013,71 @@ function installIpc() {
     }
     scrollDebugLog(`[main] overlay:auto-scroll-tick anchorDIP=${JSON.stringify(anchorDIP)} globalDip=${JSON.stringify(globalDip)} physical=${JSON.stringify(physical)} notches=${notches} overlayHwnd=${overlayHwnd} legacyRequested=${legacyRequested}`);
 
-    if (legacyRequested) {
-      return runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP);
-    }
+    const legacy = () => runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP, isLive);
+    const cancelled = () => {
+      scrollDebugLog('[main] overlay:auto-scroll-tick cancelled: session ended');
+      return { ok: false };
+    };
+
+    if (legacyRequested) return legacy();
 
     try {
-      if (!session.postWheelHwnd) {
-        const resolved = await resolvePostWheelTarget(overlayHwnd, physical);
+      if (!ownerSession.postWheelHwnd) {
+        const resolved = await resolvePostWheelTarget(overlayHwnd, physical, isLive);
+        if (!isLive()) return cancelled();
         if (!resolved) {
           scrollDebugLog('[main] overlay:auto-scroll-tick postWheel: hwnd resolution failed, using legacy route for this tick');
-          return runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP);
+          return legacy();
         }
-        session.postWheelHwnd = resolved;
+        ownerSession.postWheelHwnd = resolved;
       } else {
         // Cheap staleness check: the cached hwnd could have been destroyed
         // (target window closed/navigated mid-session) since the last tick —
         // re-resolve rather than PostMessage into a dead handle.
         let stillValid = false;
-        try { stillValid = await wheelInject.isWindowValid(session.postWheelHwnd); } catch { stillValid = false; }
+        try { stillValid = await wheelInject.isWindowValid(ownerSession.postWheelHwnd); } catch { stillValid = false; }
+        if (!isLive()) return cancelled();
         if (!stillValid) {
-          scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel: cached hwnd=${session.postWheelHwnd} no longer valid, re-resolving`);
-          const resolved = await resolvePostWheelTarget(overlayHwnd, physical);
-          if (!resolved) return runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP);
-          session.postWheelHwnd = resolved;
+          scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel: cached hwnd=${ownerSession.postWheelHwnd} no longer valid, re-resolving`);
+          const resolved = await resolvePostWheelTarget(overlayHwnd, physical, isLive);
+          if (!isLive()) return cancelled();
+          if (!resolved) return legacy();
+          ownerSession.postWheelHwnd = resolved;
         }
       }
 
       try {
-        await wheelInject.postWheel(session.postWheelHwnd, notches, physical.x, physical.y);
-        scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel ok hwnd=${session.postWheelHwnd}`);
+        await wheelInject.postWheel(ownerSession.postWheelHwnd, notches, physical.x, physical.y);
+        scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel ok hwnd=${ownerSession.postWheelHwnd}`);
         return { ok: true, anchorDIP };
       } catch (err) {
-        scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel failed once (hwnd=${session.postWheelHwnd}): ${err && err.message} — re-resolving hwnd and retrying once`);
-        const resolved = await resolvePostWheelTarget(overlayHwnd, physical);
-        if (!resolved) return runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP);
-        session.postWheelHwnd = resolved;
+        if (!isLive()) return cancelled();
+        scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel failed once (hwnd=${ownerSession.postWheelHwnd}): ${err && err.message} — re-resolving hwnd and retrying once`);
+        const resolved = await resolvePostWheelTarget(overlayHwnd, physical, isLive);
+        if (!isLive()) return cancelled();
+        if (!resolved) return legacy();
+        ownerSession.postWheelHwnd = resolved;
         try {
-          await wheelInject.postWheel(session.postWheelHwnd, notches, physical.x, physical.y);
-          scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel ok on retry hwnd=${session.postWheelHwnd}`);
+          await wheelInject.postWheel(ownerSession.postWheelHwnd, notches, physical.x, physical.y);
+          scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel ok on retry hwnd=${ownerSession.postWheelHwnd}`);
           return { ok: true, anchorDIP };
         } catch (err2) {
-          scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel failed twice (hwnd=${session.postWheelHwnd}): ${err2 && err2.message} — using legacy route for this tick`);
-          return runLegacyAutoScrollTick(overlayHwnd, physical, notches, anchorDIP);
+          if (!isLive()) return cancelled();
+          scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel failed twice (hwnd=${ownerSession.postWheelHwnd}): ${err2 && err2.message} — using legacy route for this tick`);
+          return legacy();
         }
       }
     } catch (err) {
       scrollDebugLog(`[main] overlay:auto-scroll-tick postWheel path failed unexpectedly: ${err && err.message}`);
       return { ok: false };
+    }
+  }
+
+  ipcMain.handle('overlay:auto-scroll-tick', async (event, payload) => {
+    try {
+      return await autoScrollTick(event, payload);
+    } finally {
+      stopHelperIfIdle();
     }
   });
 
@@ -1106,6 +1203,16 @@ export function prewarmCapture() {
   // cold-create/loadURL one — on multi-monitor setups only the first overlay
   // used to be warm and the rest paid the cold-start cost at first hotkey.
   ensurePool(Math.max(1, screen.getAllDisplays().length));
+  // Native helper stays idle between captures; no periodic desktop sampling.
+  if (useNativeCapture()) {
+    if (nativeWarmup || captureInProgress || session) return;
+    nativeCapture.setKeepAlive(keepWarmEnabled);
+    const rect = screen.dipToScreenRect(null, screen.getPrimaryDisplay().bounds);
+    nativeWarmup = nativeCapture.prewarm(rect)
+      .catch(error => { nativeFailed(error); startKeepWarm(); })
+      .finally(() => { nativeWarmup = null; });
+    return;
+  }
   // Warm desktopCapturer's internal pipeline with a 1px probe (result ignored).
   const t1 = Date.now();
   desktopCapturer
@@ -1162,7 +1269,7 @@ function keepWarmTick() {
   // contend with an actual user-facing capture, in flight OR still open, for
   // the same desktopCapturer pipeline — a stray getSources() during scroll-
   // capture stitching can visibly drop frames/stutter.
-  if (keepWarmProbeInFlight || captureInProgress || session) return;
+  if (useNativeCapture() || keepWarmProbeInFlight || captureInProgress || session) return;
   keepWarmProbeInFlight = true;
   const t0 = Date.now();
   desktopCapturer
@@ -1194,6 +1301,7 @@ function keepWarmTick() {
  */
 export function setKeepWarmEnabled(on) {
   keepWarmEnabled = !!on;
+  nativeCapture.setKeepAlive(keepWarmEnabled);
   if (!keepWarmEnabled) {
     stopKeepWarm();
     console.log('[mechmark][diag] keep-warm disabled by setting');
@@ -1275,7 +1383,8 @@ function hideAndSettle(win, { settleMs = 180, capMs = 500 } = {}) {
  */
 export async function startCapture(mainWindow, opts = {}) {
   // Re-entrancy guard: if a capture is already in progress, ignore.
-  if (session) return;
+  if (session || captureInProgress) return;
+  const requestedAt = opts && Number.isFinite(opts.hotkeyAt) ? opts.hotkeyAt : Date.now();
   captureInProgress = true;
   try {
     installIpc();
@@ -1289,7 +1398,7 @@ export async function startCapture(mainWindow, opts = {}) {
     await hideAndSettle(mainWindow);
 
     const t0 = Date.now(); // after the hide/settle wait, so the timing log reflects capture only
-    const { displays, byDisplayId, timing } = await captureDisplays();
+    const { displays, byDisplayId, timing } = await captureDisplays({ legacy: opts.mode === 'scroll' });
     if (byDisplayId.size === 0) {
       console.warn('[mechmark] capture: no display screenshots available.');
       // Surface a user-visible error instead of failing silently (e.g. when
@@ -1312,7 +1421,7 @@ export async function startCapture(mainWindow, opts = {}) {
     const targets = displays.filter((d) => byDisplayId.has(d.id));
 
     ensurePool(targets.length);
-    session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal' };
+    session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal', requestedAt, timing, painted: new Set() };
 
     for (let i = 0; i < targets.length; i++) {
       const d = targets[i];
@@ -1333,7 +1442,7 @@ export async function startCapture(mainWindow, opts = {}) {
     // Hotkey-to-overlay latency breakdown (arm = hide main + pool + arm/show).
     const total = Date.now() - t0;
     const hotkeyAt = opts && Number.isFinite(opts.hotkeyAt) ? opts.hotkeyAt : null;
-    const hotkeySegment = hotkeyAt != null ? `, hotkey→shown ${Date.now() - hotkeyAt}ms` : '';
+    const hotkeySegment = hotkeyAt != null ? `, hotkey→show-request ${Date.now() - hotkeyAt}ms` : '';
     console.log(
       `[mechmark] capture timing: sources ${timing.sources}ms, encode ${timing.encode}ms, ` +
         `arm ${total - timing.sources - timing.encode}ms (total ${total}ms, ${session.active.length} display(s)${hotkeySegment})`,

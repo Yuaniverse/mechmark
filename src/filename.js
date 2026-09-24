@@ -26,3 +26,10 @@ export function createSnipFilenameGenerator() {
     return `snip_${timestamp}${sequenceSuffix}.png`;
   };
 }
+
+// Export output is always PNG. Preserve a source PNG name, otherwise replace
+// the source extension so the downloaded file never claims to be JPEG/HEIC.
+export function pngOutputName(sourceName) {
+  const name = String(sourceName || '').trim() || 'mechmark';
+  return /\.png$/i.test(name) ? name : name.replace(/\.[^.]+$/, '') + '.png';
+}

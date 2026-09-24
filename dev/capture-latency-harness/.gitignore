@@ -1,0 +1,6 @@
+*.log
+*.err
+*-results.json
+e2e-*.json
+package-check/
+manual-profile/

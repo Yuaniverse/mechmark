@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MechMark</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<!-- Fonts are bundled locally (vendor/fonts/ + @font-face in src/styles.css).
+     They used to come from Google Fonts, which made every launch reach out to
+     fonts.googleapis.com / fonts.gstatic.com — an unapproved outbound connection
+     from a corporate machine, and a silent text-metric change whenever the
+     network blocked it. Nothing in this file may reference a remote origin. -->
 <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
@@ -157,7 +159,13 @@
       <button class="icon-btn" id="btn-clear" title="清除所有標註"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-clear"></use></svg></button>
       <button class="icon-btn" id="btn-undo" title="復原 (Ctrl+Z)"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-undo"></use></svg></button>
       <button class="icon-btn" id="btn-redo" title="重做 (Ctrl+Y)"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#ic-redo"></use></svg></button>
-      <button class="btn-secondary" id="btn-copy" title="複製到剪貼簿 (Ctrl+C)"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><use href="#ic-copy"></use></svg>複製</button>
+      <div class="copy-control" id="copy-control">
+        <span class="copy-size" id="copy-size">複製圖片：—</span>
+        <div class="copy-split">
+          <button class="btn-secondary" id="btn-copy" title="複製到剪貼簿 (Ctrl+C)"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><use href="#ic-copy"></use></svg>複製</button>
+          <button class="btn-secondary copy-caret" id="copy-options-toggle" aria-label="調整複製圖片大小" aria-expanded="false" aria-controls="copy-options" aria-haspopup="dialog" title="調整複製圖片大小">▾</button>
+        </div>
+      </div>
       <button class="btn-primary" id="btn-save" title="存成 PNG (Ctrl+S)"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><use href="#ic-save"></use></svg>存 PNG</button>
     </div>
   </div>
@@ -178,6 +186,7 @@
         <div class="bg-panel" id="bg-panel" hidden>
           <button id="bg-auto">自動去背</button>
           <label>容差 <input type="range" id="bg-tol" min="4" max="96" value="28"><span id="bg-tol-val">28</span></label>
+          <button id="bg-trim" title="把周圍多餘的透明空白裁掉 (Shift+X)">裁掉透明邊</button>
           <button id="bg-apply" hidden>套用</button>
           <button id="bg-cancel" hidden>取消</button>
         </div>
@@ -248,6 +257,20 @@
   </div>
 </div>
 
+<section id="copy-options" class="copy-options" role="dialog" aria-labelledby="copy-options-title" hidden>
+  <div class="copy-panel-heading"><strong id="copy-options-title">複製圖片大小</strong><button id="copy-panel-close" class="copy-close" aria-label="關閉複製選項">×</button></div>
+  <div id="copy-presets" role="radiogroup" aria-label="輸出大小"></div>
+  <div id="copy-output" class="copy-output" role="status">正在計算圖片大小…</div>
+  <p id="copy-quality-note" class="copy-note">原圖與可編輯存檔都不會改變。</p>
+  <div class="copy-actions"><button id="copy-preview" class="btn-secondary">查看效果</button><button id="copy-confirm" class="btn-primary">複製</button></div>
+  <p class="copy-note copy-disclaimer">僅為圖片大小，貼到 Outlook 後可能不同。</p>
+</section>
+<dialog id="copy-preview-dialog" class="copy-preview-dialog" aria-labelledby="copy-preview-title">
+  <div class="copy-panel-heading"><strong id="copy-preview-title">複製效果</strong><button id="copy-preview-close" class="copy-close" aria-label="關閉預覽">×</button></div>
+  <p id="copy-preview-details" class="copy-output"></p>
+  <div class="copy-preview-viewport"><img id="copy-preview-image" alt="目前複製設定的輸出預覽"></div>
+  <div class="copy-actions"><button id="copy-preview-zoom" class="btn-secondary" aria-pressed="false">看實際像素</button><button id="copy-preview-copy" class="btn-primary">複製</button></div>
+</dialog>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

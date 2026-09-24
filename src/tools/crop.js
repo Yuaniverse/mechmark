@@ -12,9 +12,15 @@ function normRect(a, b) {
 let st = null;
 const reset = () => { st = null; };
 
-function doCrop(env, r) {
+// Crop the base image to world rect `r`, shifting every annotation so it stays
+// aligned and compensating pan so the kept region doesn't jump on screen — all
+// as one undo step. Exported because the auto-trim command (src/trim.js) needs
+// exactly this behaviour with a computed rect instead of a dragged one.
+// opts.keepTool: stay on the current tool instead of switching back to select.
+// Returns true if the crop actually happened.
+export function doCrop(env, r, opts = {}) {
   const scene = env.scene;
-  if (!scene.baseImage) return; // nothing to crop without a captured image
+  if (!scene.baseImage) return false; // nothing to crop without a captured image
   const { w: iw, h: ih } = scene.imageSize;
   // Clamp the crop rect to the image; round to whole device pixels.
   const x = Math.round(Math.max(0, Math.min(iw, r.x)));
@@ -22,7 +28,7 @@ function doCrop(env, r) {
   const x2 = Math.round(Math.max(0, Math.min(iw, r.x + r.w)));
   const y2 = Math.round(Math.max(0, Math.min(ih, r.y + r.h)));
   const cw = x2 - x, ch = y2 - y;
-  if (cw < 2 || ch < 2) return;
+  if (cw < 2 || ch < 2) return false;
 
   const cv = document.createElement('canvas');
   cv.width = cw; cv.height = ch;
@@ -36,7 +42,8 @@ function doCrop(env, r) {
   env.view.panX += x * env.zoom;
   env.view.panY += y * env.zoom;
   env.requestRender();
-  env.setTool?.('select');
+  if (!opts.keepTool) env.setTool?.('select');
+  return true;
 }
 
 export const tool = {

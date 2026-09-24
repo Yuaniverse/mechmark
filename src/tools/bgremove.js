@@ -6,10 +6,9 @@
 //    immediately — each click is its own undo step, no preview involved.
 //
 // Preview lifecycle invariant: nothing is committed to undo history until
-// "套用". While a preview is open, scene.baseImage is swapped by direct
-// assignment (bypassing scene.setImage) so no snapshot/onChange fires for
-// it. See applyPreview() for why the pre-preview image must be restored
-// BEFORE scene.commit() runs.
+// "套用". While a preview is open it is shown through scene.previewImage,
+// which is display-only: scene.baseImage stays the original, so autosave,
+// copy, save and undo snapshots never contain an unapplied preview.
 
 import { sampleBorderSeeds, computeReach, applyMatte } from '../matte.js';
 
@@ -45,6 +44,10 @@ function showPanelButtons(open) {
   if (!els) return;
   els.applyBtn.hidden = !open;
   els.cancelBtn.hidden = !open;
+  // 裁掉透明邊 shares this panel but must not run against an uncommitted
+  // preview — the trim would crop the preview canvas that 取消 is about to
+  // throw away. Grey it out for the duration instead of silently allowing it.
+  if (els.trimBtn) els.trimBtn.disabled = open;
 }
 
 // ---- preview lifecycle ----
@@ -78,10 +81,9 @@ function startAutoPreview() {
       src, out, reach, seeds, cv, cctx,
     };
 
-    // Direct assignment on purpose: no commit/onChange while merely previewing,
-    // so undo history stays untouched until the user actually applies.
-    scene.baseImage = prev.cv;
-    scene.imageHasAlpha = true;
+    // Display-only: no commit/onChange while merely previewing, and the
+    // original stays in baseImage for autosave/copy/export until 套用.
+    scene.previewImage = prev.cv;
     app.requestRender();
 
     els.autoBtn.disabled = false;
@@ -110,35 +112,34 @@ function applyPreview() {
   if (!prev) return;
   const { scene, toast } = deps;
   const { cv, origW, origH } = prev;
-  // Order matters: restore the pre-preview image FIRST. scene._snapshot()
-  // stores baseImage by reference, so committing while the preview canvas is
-  // still installed would snapshot the preview (not the original) for undo.
-  scene.baseImage = prev.orig;
-  scene.imageHasAlpha = prev.origAlpha;
+  // The preview was display-only, so baseImage is still the original and the
+  // undo snapshot below captures the pre-matte image.
+  scene.previewImage = null;
   internalMutation = true;
   scene.commit();
   scene.setImage(cv, origW, origH, true);
   internalMutation = false;
   prev = null;
   showPanelButtons(false);
-  toast('已套用去背');
+  // Nudge toward the natural next step without adding more UI for it.
+  toast('已套用去背 · 可按「裁掉透明邊」(Shift+X) 切掉周圍空白');
 }
 
 // Returns true if a preview session was actually open and got cancelled.
 function cancelPreviewInternal() {
   if (!prev) return false;
-  if (deps?.scene) { deps.scene.baseImage = prev.orig; deps.scene.imageHasAlpha = prev.origAlpha; }
+  if (deps?.scene) deps.scene.previewImage = null;
   prev = null;
   showPanelButtons(false);
   return true;
 }
 
 // If the image/objects changed from OUTSIDE this session (new capture, undo,
-// open file, drag-drop, …) discard the session WITHOUT restoring baseImage —
-// the external change has already replaced it with something else, so
-// restoring `prev.orig` here would clobber that change.
+// open file, drag-drop, …) discard the session. Only the display-only preview
+// is dropped; baseImage already holds whatever the external change set.
 function onSceneChange() {
   if (prev && !internalMutation) {
+    if (deps?.scene) deps.scene.previewImage = null;
     prev = null;
     showPanelButtons(false);
   }
@@ -203,6 +204,7 @@ function mountPanel(d) {
     tolVal: document.getElementById('bg-tol-val'),
     applyBtn: document.getElementById('bg-apply'),
     cancelBtn: document.getElementById('bg-cancel'),
+    trimBtn: document.getElementById('bg-trim'),
   };
   if (!els.autoBtn) return;
   els.tolSlider.min = String(TOL_MIN);

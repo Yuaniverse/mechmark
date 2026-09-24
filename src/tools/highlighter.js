@@ -10,9 +10,8 @@ import * as style from '../style.js';
 const HL_ALPHA = 0.4;
 // The highlighter keeps its own remembered colour + width (default 黃, 5).
 function hlSnapshot() {
-  const s = style.snapshot(false);
+  const s = style.snapshotForWidth('hlWidth');
   s.color = style.current.hlColor;
-  s.lineWidth = style.current.hlWidth;
   return s;
 }
 
@@ -98,4 +97,4 @@ export const tool = {
   },
 };
 
-export default { id: 'highlighter', hotkey: 'h', icon: 'ic-highlighter', label: '螢光筆', group: 3, isDimension: false, tool, type };
+export default { id: 'highlighter', hotkey: 'h', icon: 'ic-highlighter', label: '螢光筆', group: 3, isDimension: false, widthStyleKey: 'hlWidth', tool, type };

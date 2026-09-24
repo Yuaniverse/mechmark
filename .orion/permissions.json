@@ -1,0 +1,6 @@
+{
+  "allow": [
+    "bash_tool(Get-ChildItem \"D:\\Coding Project\\mechmark\" | Select-Object Name, Length *)"
+  ],
+  "deny": []
+}

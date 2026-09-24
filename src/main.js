@@ -1,13 +1,16 @@
 // ===== Entry point: register tools, build chrome, wire interactions =====
-import { register, toolList, tools } from './registry.js';
+import { register, toolList, tools, descriptorForKind } from './registry.js';
 import { Scene } from './scene.js';
 import { App } from './app.js';
 import * as style from './style.js';
-import { copyToClipboard, savePNG, loadImageInto } from './io.js';
+import { savePNG, loadImageInto } from './io.js';
+import { initCopyPanel } from './copy-panel.js';
 import { initFcfEditor } from './fcf-editor.js';
 import { createSnipFilenameGenerator } from './filename.js';
 import { initRecent } from './recent.js';
 import { initFilmstrip } from './filmstrip.js';
+import { autoTrim, computeTrimRect, drawTrimOverlay } from './trim.js';
+import { loadOpenFilePayload } from './open-file.js';
 
 // --- register tool modules ---
 // Core (built first). Fan-out leaf tools are appended here as they land.
@@ -66,7 +69,12 @@ let activeEditor = null;
 // empty-state quick-start row and the help overlay's Electron section always
 // agree, and both update live if the user re-records the hotkey (setupHotkeyUI).
 let captureHotkeyAccel = 'Control+Shift+2';
-function formatAccelCompact(a) { return (a || '').replace('Control', 'Ctrl').replace('Super', 'Win'); }
+// Token-based (not .replace-based) so every "Control"/"Super" segment is renamed, not just the
+// first substring match — shared by the help panel / drop-hint (compact) and the pill (spaced).
+function accelTokens(a) {
+  return (a || '').split('+').map((t) => (t === 'Control' ? 'Ctrl' : t === 'Super' ? 'Win' : t));
+}
+function formatAccelCompact(a) { return accelTokens(a).join('+'); }
 function refreshCaptureHotkeyDisplays() {
   const row = document.getElementById('drop-hint-capture');
   const keyEl = document.getElementById('drop-hint-capture-key');
@@ -90,6 +98,7 @@ const ui = {
     updateStatusHint(id);
     const bp = document.getElementById('bg-panel');
     if (bp) bp.hidden = id !== 'bgremove';
+    clearTrimPreview();
     if (id === 'ocrtext') ocrApi?.activate(); // kick off/reuse OCR for the current image
   },
   onSelectionChange: (objs) => { reflectStyleBar(objs[0]); },
@@ -287,19 +296,50 @@ for (const item of RAIL_LAYOUT) {
 }
 
 // ===== Style bar =====
-// Line width is contextual: a selected object's own width, else the dimension
-// width when a dimension tool is active, else the markup width (FR-STYLE-4).
-function contextWidthValue(sel) {
-  if (sel) return sel.style.lineWidth;
-  const t = tools.get(app.activeToolId);
-  if (t && t.id === 'highlighter') return style.current.hlWidth;
-  return (t && t.isDimension) ? style.current.dimLineWidth : style.current.lineWidth;
+// Resolve every line-width context through the descriptor. Specialised tools
+// opt into their own bucket with widthStyleKey; all others keep the established
+// dimension/markup fallback. Objects still store only style.lineWidth.
+function widthStyleKeyForDescriptor(descriptor) {
+  return descriptor?.widthStyleKey || (descriptor?.isDimension ? 'dimLineWidth' : 'lineWidth');
 }
-// True when the style bar should target the highlighter's own remembered style
+function widthStyleKeyForObject(o) {
+  return widthStyleKeyForDescriptor(descriptorForKind(o?.kind));
+}
+function widthStyleKeyForTool(t) {
+  return widthStyleKeyForDescriptor(t);
+}
+
+// Line width is contextual: a selected object's own stored width, otherwise
+// the remembered bucket for the active tool.
+function contextWidthValue(sel) {
+  const widthKey = sel ? widthStyleKeyForObject(sel) : widthStyleKeyForTool(tools.get(app.activeToolId));
+  return sel ? sel.style.lineWidth : style.current[widthKey];
+}
+// True when the style bar should target the highlighter's own remembered colour
 // (its tool is active with nothing selected, or a highlighter is selected).
 function highlighterContext(sel) {
   if (sel) return sel.kind === 'highlighter';
   return tools.get(app.activeToolId)?.id === 'highlighter';
+}
+
+// Keep each selected object's existing relative step behaviour, while also
+// remembering the resulting width for future objects in the matching style
+// bucket. In a mixed/multi selection, the first selected object in each bucket
+// is the representative remembered value; all represented buckets are updated.
+function updateSelectedLineWidths(nextValue) {
+  const selected = [...app.selection].map((id) => scene.byId(id)).filter(Boolean);
+  if (!selected.length) return false;
+  scene.commit();
+  const remembered = new Map();
+  for (const o of selected) {
+    const widthKey = widthStyleKeyForObject(o);
+    const [lo, hi, stepBy] = style.RANGE[widthKey];
+    o.style.lineWidth = Math.max(lo, Math.min(hi, nextValue(o.style.lineWidth, stepBy)));
+    if (!remembered.has(widthKey)) remembered.set(widthKey, o.style.lineWidth);
+  }
+  for (const [widthKey, value] of remembered) style.set(widthKey, value);
+  app.requestRender();
+  return true;
 }
 
 // Which style-bar groups are relevant for a given active tool (FR: contextual
@@ -429,7 +469,7 @@ function applyStyle(key, value) {
     scene.commit();
     for (const id of sel) {
       const o = scene.byId(id);
-      if (key === 'lineWidth') o.style.lineWidth = style.current.lineWidth;
+      if (key === 'lineWidth') o.style.lineWidth = style.current[widthStyleKeyForObject(o)];
       else o.style[key] = style.current[key];
     }
     app.requestRender();
@@ -444,16 +484,10 @@ document.querySelectorAll('.stepper').forEach((st) => {
     const dir = Number(b.dataset.step);
     if (key === 'lineWidth') {
       if (app.selection.size) {
-        scene.commit();
-        for (const id of app.selection) {
-          const o = scene.byId(id);
-          if (o.kind === 'highlighter') { const [lo, hi] = style.RANGE.hlWidth; o.style.lineWidth = Math.max(lo, Math.min(hi, o.style.lineWidth + dir)); }
-          else o.style.lineWidth = Math.max(0.5, Math.min(style.RANGE.lineWidth[1], o.style.lineWidth + dir * 0.5));
-        }
-        app.requestRender();
+        updateSelectedLineWidths((value, stepBy) => value + dir * stepBy);
       } else {
         const t = tools.get(app.activeToolId);
-        const widthKey = (t && t.id === 'highlighter') ? 'hlWidth' : (t && t.isDimension) ? 'dimLineWidth' : 'lineWidth';
+        const widthKey = widthStyleKeyForTool(t);
         style.step(widthKey, dir);
       }
       reflectStyleBar(selectedObj());
@@ -472,16 +506,10 @@ const selectedObj = () => [...app.selection].map((id) => scene.byId(id))[0] || n
 function applyStepperValue(key, value) {
   if (key === 'lineWidth') {
     if (app.selection.size) {
-      scene.commit();
-      for (const id of app.selection) {
-        const o = scene.byId(id);
-        if (o.kind === 'highlighter') { const [lo, hi] = style.RANGE.hlWidth; o.style.lineWidth = Math.max(lo, Math.min(hi, value)); }
-        else o.style.lineWidth = Math.max(0.5, Math.min(style.RANGE.lineWidth[1], value));
-      }
-      app.requestRender();
+      updateSelectedLineWidths(() => value);
     } else {
       const t = tools.get(app.activeToolId);
-      const widthKey = (t && t.id === 'highlighter') ? 'hlWidth' : (t && t.isDimension) ? 'dimLineWidth' : 'lineWidth';
+      const widthKey = widthStyleKeyForTool(t);
       style.set(widthKey, value);
     }
     reflectStyleBar(selectedObj());
@@ -631,6 +659,35 @@ function syncUndoRedoButtons() {
 scene.onChange(syncUndoRedoButtons);
 syncUndoRedoButtons();
 bgApi?.mountPanel({ app, scene, toast });
+
+// ===== 裁掉透明邊 (auto-trim) =====
+// A one-shot command rather than a tool: no mode to enter, no parameters, and
+// Ctrl+Z puts it back. Hovering the button previews the rect that would be
+// kept, which is cheaper for the user than a modal confirm step.
+function clearTrimPreview() {
+  if (!app.overlayDraw) return;
+  app.overlayDraw = null;
+  app.requestRender();
+}
+function runAutoTrim() {
+  if (bgApi?.isPreviewOpen()) { toast('請先「套用」或「取消」去背預覽', true); return; }
+  clearTrimPreview();
+  // keepTool: this is fired from the 去背 panel or by Shift+X from any tool;
+  // yanking the user into select mode afterwards would be surprising.
+  autoTrim(app.env, toast, { keepTool: true });
+}
+const trimBtn = document.getElementById('bg-trim');
+if (trimBtn) {
+  trimBtn.addEventListener('click', runAutoTrim);
+  trimBtn.addEventListener('mouseenter', () => {
+    if (trimBtn.disabled) return;
+    const r = computeTrimRect(scene);
+    if (!r.ok) return;
+    app.overlayDraw = (ctx, env) => drawTrimOverlay(ctx, env, r.rect);
+    app.requestRender();
+  });
+  trimBtn.addEventListener('mouseleave', clearTrimPreview);
+}
 document.getElementById('btn-clear').addEventListener('click', () => {
   if (!scene.objects.length) return;
   const n = scene.objects.length;
@@ -644,6 +701,7 @@ document.getElementById('btn-clear').addEventListener('click', () => {
 // Electron (history-backed) and plain-browser (confirm-guarded) branches of
 // btn-new below so the reset-to-blank bookkeeping can't drift between them.
 function resetToBlankDocument() {
+  copyPanel.reset();
   scene.setImage(null, 0, 0);
   balloonApi?.reset();
   app.selection.clear();
@@ -672,7 +730,10 @@ document.getElementById('btn-new').addEventListener('click', async () => {
       // now-blank canvas — otherwise the very next stroke the user draws
       // would silently autosave into (and overwrite) that old screenshot's
       // history entry instead of starting a fresh one on next image load.
-      await recent.flush();
+      if (await recent.flush() === false) {
+        toast('目前工作無法儲存，已取消開新檔', true);
+        return;
+      }
       recent.detach();
     } finally {
       newDocBusy = false;
@@ -701,13 +762,18 @@ document.getElementById('drop-open-btn').addEventListener('click', triggerOpenFi
 fileOpenInput.addEventListener('change', async () => {
   const f = fileOpenInput.files?.[0];
   fileOpenInput.value = '';
-  if (f) { await loadImageInto(scene, f); afterImage(); }
+  if (f) await replaceDocumentWithImage(f, '開啟圖片失敗');
 });
-document.getElementById('btn-copy').addEventListener('click', async () => {
-  try { await copyToClipboard(scene); toast('已複製到剪貼簿'); }
-  catch { toast('複製失敗', true); }
-});
+const copyPanel = initCopyPanel({ scene, canvas, toast, canUse: () => !activeEditor && !fcfEditor.isOpen() && !blockedByBgPreview() });
+// An unapplied 去背 preview is display-only; copying or saving now would use
+// the original image, so ask the user to apply or cancel it first.
+function blockedByBgPreview() {
+  if (!bgApi?.isPreviewOpen()) return false;
+  toast('請先「套用」或「取消」去背預覽', true);
+  return true;
+}
 document.getElementById('btn-save').addEventListener('click', async () => {
+  if (blockedByBgPreview()) return;
   try { await savePNG(scene, currentFilename()); toast('已儲存 PNG'); }
   catch { toast('儲存失敗', true); }
 });
@@ -741,7 +807,7 @@ const TOOL_HINTS = {
   select: '點擊選取、拖曳移動；Delete 刪除、Shift+Delete 刪除並遞補球標編號、Ctrl+D 複製',
   crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
   breakline: '拖曳掃過要移除的帶狀區域（上方可切換鋸齒/波浪，Tab 切換水平/垂直）→ 放開即折斷縮短；Esc 取消，Ctrl+Z 復原',
-  bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消',
+  bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消；「裁掉透明邊」可切掉周圍透明空白',
   ocrtext: '拖曳選取辨識出的文字（雙擊選整行）→ Ctrl+C 複製純文字；Esc 清除選取',
   linear: '點第 1 點 → 第 2 點 → 移動滑鼠設定位置（Tab 切換水平/垂直）→ 點擊鎖定 → 輸入數值（Shift 暫時切換正交鎖定）',
   baseline: '點基準邊兩端 → 每點一個目標點就產生一層標註並輸入數值（Tab 換堆疊側）→ Esc 結束',
@@ -813,6 +879,7 @@ function renderHelpPanel() {
     helpRow('翻轉箭頭方向（選取模式，有選取時）', 'R'),
     helpRow('微調選取物件 1px／Shift+方向鍵 10px', '方向鍵'),
     helpRow('切換標註箭頭單／雙向', 'E'),
+    helpRow('裁掉周圍多餘的透明空白', 'Shift+X'),
     helpRow('線性標尺／折斷縮短：切換水平/垂直方向；基準標尺：翻轉堆疊側', 'Tab'),
     helpRow('取消目前操作 / 關閉本面板', 'Esc'),
   ].join('');
@@ -1060,6 +1127,7 @@ document.addEventListener('keydown', (e) => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
+    if (blockedByBgPreview()) return;
     savePNG(scene, currentFilename()).then(() => toast('已儲存 PNG')).catch(() => toast('儲存失敗', true));
     return;
   }
@@ -1076,9 +1144,7 @@ document.addEventListener('keydown', (e) => {
         return;
       }
       if (app.selection.size) copySelection();        // selected objects → internal clipboard
-      else copyToClipboard(scene)                       // nothing selected → whole canvas image → OS clipboard
-        .then(() => toast('已複製到剪貼簿'))
-        .catch(() => toast('複製失敗', true));
+      else copyPanel.copy(); // whole image uses the visible copy settings
       return;
     }
     // Ctrl+V is intentionally NOT handled here: pasting (both external images
@@ -1119,6 +1185,8 @@ document.addEventListener('keydown', (e) => {
       const o = scene.byId(id);
       if (o) app.env.typeFor(o.kind)?.translate?.(o, dx, dy);
     }
+    // One undo step per burst, but autosave must see every finished position.
+    scene.notifyChanged();
     app.requestRender();
     return;
   }
@@ -1146,6 +1214,10 @@ document.addEventListener('keydown', (e) => {
       return;
     }
   }
+  // Shift+X — 裁掉透明邊: the one-shot sibling of the X crop tool. Must be
+  // tested before the generic hotkey dispatch below, which would otherwise see
+  // plain 'x' and switch to the crop tool instead.
+  if (k === 'x' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); runAutoTrim(); return; }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && hotkeys.has(k)) { app.setTool(hotkeys.get(k)); }
 });
 document.addEventListener('keyup', (e) => app.onKeyUp(e));
@@ -1193,12 +1265,7 @@ window.addEventListener('paste', async (e) => {
   const imageItem = items.find((i) => i.kind === 'file' && i.type.startsWith('image/'));
   if (imageItem) {
     e.preventDefault();
-    try {
-      await loadImageInto(scene, imageItem.getAsFile());
-      afterImage();
-    } catch {
-      toast('貼上圖片失敗', true);
-    }
+    await replaceDocumentWithImage(imageItem.getAsFile(), '貼上圖片失敗');
     return;
   }
 
@@ -1207,12 +1274,7 @@ window.addEventListener('paste', async (e) => {
       const bytes = await window.mechmarkHost.readClipboardImage();
       if (bytes) {
         e.preventDefault();
-        try {
-          await loadImageInto(scene, new Blob([bytes], { type: 'image/png' }));
-          afterImage();
-        } catch {
-          toast('貼上圖片失敗', true);
-        }
+        await replaceDocumentWithImage(new Blob([bytes], { type: 'image/png' }), '貼上圖片失敗');
         return;
       }
     } catch { /* fall through to the internal-clipboard path below */ }
@@ -1226,12 +1288,7 @@ window.addEventListener('paste', async (e) => {
   if (svgItem && !window.mechmarkHost?.readClipboardImage) {
     e.preventDefault();
     const svgText = await new Promise((resolve) => svgItem.getAsString(resolve));
-    try {
-      await loadImageInto(scene, new Blob([svgText], { type: 'image/svg+xml' }));
-      afterImage();
-    } catch {
-      toast('貼上圖片失敗', true);
-    }
+    await replaceDocumentWithImage(new Blob([svgText], { type: 'image/svg+xml' }), '貼上圖片失敗');
     return;
   }
 
@@ -1249,12 +1306,13 @@ wrap.addEventListener('drop', async (e) => {
   e.preventDefault(); wrap.classList.remove('drag-over');
   // .heic often arrives with an empty MIME type on Windows — match by name too.
   const f = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/') || /\.hei[cf]$/i.test(f.name));
-  if (f) { await loadImageInto(scene, f); afterImage(); }
+  if (f) await replaceDocumentWithImage(f, '開啟圖片失敗');
 });
 // opts.name / opts.fromHistory let the recent-history restore path (recent.js)
 // reuse this same "just got a new base image" pipeline without also minting a
 // fresh snip_* filename or mistaking a restore for a brand-new capture.
 function afterImage(opts = {}) {
+  copyPanel.reset();
   balloonApi?.reset();
   dropHint.classList.add('hidden');
   if (opts.name) { activeFilename = opts.name; filenameDisplay.textContent = activeFilename; }
@@ -1270,8 +1328,8 @@ function afterImage(opts = {}) {
   // Fold this load into the recent-history timeline: a restore reattaches to
   // its existing entry (no new autosave needed until it's edited again), any
   // other load (capture/paste/drop/open) starts a fresh entry.
-  if (opts.fromHistory) recent.noteRestored(opts.fromHistory);
-  else recent.beginNew(activeFilename);
+  if (opts.fromHistory) { recent.noteRestored(opts.fromHistory); return Promise.resolve(true); }
+  return recent.beginNew(activeFilename);
 }
 function currentFilename() {
   return activeFilename;
@@ -1286,8 +1344,52 @@ function currentFilename() {
 async function loadFromBlob(blob, opts) {
   scene.reset();
   await loadImageInto(scene, blob);
-  afterImage(opts);
+  await afterImage(opts);
   app.requestRender();
+}
+
+// Move a separately decoded scene into the live one. With recent history the
+// outgoing document is already saved there, so the new image starts a fresh
+// undo history (same as a capture). The plain browser build has no history,
+// so the swap stays undoable instead.
+function adoptStagedScene(staged) {
+  if (recent.available) scene.reset(); else scene.commit();
+  scene.setImage(
+    staged.baseImage,
+    staged.imageSize?.w || 0,
+    staged.imageSize?.h || 0,
+    staged.imageHasAlpha,
+  );
+  scene.setObjects(staged.objects);
+  app.requestRender();
+}
+
+// Replace the document with a user-supplied image (open picker, paste,
+// drag-drop). Decode away from the live scene first so a bad file leaves the
+// current work untouched, then save the outgoing document before swapping.
+// Calls run one at a time so two quick pastes cannot interleave.
+let replaceImageTail = Promise.resolve();
+function replaceDocumentWithImage(blob, failMessage) {
+  const run = async () => {
+    if (!blob) { toast(failMessage, true); return false; }
+    const staged = new Scene();
+    try {
+      await loadImageInto(staged, blob);
+    } catch (err) {
+      console.error('[mechmark] image load failed:', err);
+      toast(failMessage, true);
+      return false;
+    }
+    if (await recent.flush() === false) {
+      toast('目前工作無法儲存，已取消載入新圖片', true);
+      return false;
+    }
+    adoptStagedScene(staged);
+    return afterImage();
+  };
+  const task = replaceImageTail.then(run);
+  replaceImageTail = task.catch(() => false);
+  return task;
 }
 
 // Recent-capture-history manager (state/persistence only — no UI yet). Safe
@@ -1315,7 +1417,7 @@ try {
 } catch { /* localStorage unavailable (e.g. privacy mode) — skip the nudge */ }
 
 // expose for debugging / Electron host integration
-window.mechmark = { app, scene, style, recent, filmstrip };
+window.mechmark = { app, scene, style, recent, filmstrip, copyPanel };
 
 // Electron host bridge: accept captured images (Phase 2/3).
 function dataUrlToBlob(src) {
@@ -1339,17 +1441,29 @@ window.mechmark.loadImage = async (src) => {
     blob = src.startsWith('data:') ? dataUrlToBlob(src) : await (await fetch(src)).blob();
   }
   await loadImageInto(scene, blob);
-  afterImage();
+  await afterImage();
 };
 window.mechmarkHost?.onCapture?.(async (dataUrl) => {
   // The outgoing scene (whatever the user was just annotating) must be saved
   // to its history entry BEFORE scene.reset() wipes it — otherwise a capture
   // fired while unsaved edits are still pending would lose them permanently.
-  await recent.flush();
+  if (await recent.flush() === false) {
+    toast('目前工作無法儲存，已取消截圖載入', true);
+    return;
+  }
   scene.reset();
   window.mechmark.loadImage(dataUrl).catch((err) => console.error('[mechmark] load capture failed:', err));
 });
 window.mechmarkHost?.onCaptureError?.((msg) => { console.error('[mechmark] capture error:', msg); alert(msg); });
+window.mechmarkHost?.onOpenFile?.((payload) => loadOpenFilePayload(payload, {
+  createScene: () => new Scene(),
+  decode: loadImageInto,
+  recent,
+  adopt: adoptStagedScene,
+  afterImage,
+  toast,
+  logError: (err) => console.error('[mechmark] open-file load failed:', err),
+}), (payload) => toast(`${payload?.name || '圖片'}：${payload?.message || '讀取失敗'}`, true));
 
 // Belt-and-suspenders autosave flush: beforeunload won't fire when Electron
 // hides the window to the tray (it isn't a real close), so also flush on
@@ -1359,31 +1473,56 @@ window.addEventListener('blur', () => { recent.flush(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) recent.flush(); });
 
 // ===== Capture-hotkey recorder (Electron only) =====
-// Maps a KeyboardEvent to an Electron accelerator string, or null if it isn't a
-// usable global hotkey (needs a Ctrl/Alt/Cmd modifier, or be a function key).
-function toAccelerator(e) {
-  if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return null;
-  const parts = [];
-  if (e.ctrlKey) parts.push('Control');
-  if (e.altKey) parts.push('Alt');
-  if (e.shiftKey) parts.push('Shift');
-  if (e.metaKey) parts.push('Super');
-  let key = e.key;
-  const map = { ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Enter: 'Return', Tab: 'Tab', Backspace: 'Backspace', Delete: 'Delete' };
-  if (map[key]) key = map[key];
-  else if (key.length === 1) key = key.toUpperCase();
-  else if (!/^F\d{1,2}$/.test(key)) return null; // unsupported special key
-  const hasModifier = e.ctrlKey || e.altKey || e.metaKey;
-  if (!hasModifier && !/^F\d{1,2}$/.test(key)) return null; // avoid stealing plain keys
-  return parts.concat(key).join('+');
+// Electron accelerator name lookup, keyed by e.key. Escape isn't in here — the
+// recording loop below intercepts it as "cancel" before this table is consulted.
+const ACCEL_NAMED = {
+  ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
+  Enter: 'Return', Tab: 'Tab', Backspace: 'Backspace', Delete: 'Delete',
+  Insert: 'Insert', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
+  PrintScreen: 'PrintScreen', Pause: 'Pause',
+};
+// Keys allowed to be a global hotkey on their own, without Ctrl/Alt/Win — everything else
+// would otherwise steal a plain typing key out from under every other window.
+const BARE_OK = (k) => /^F\d{1,2}$/.test(k) || k === 'PrintScreen';
+
+// The primary key must come from e.code, never e.key: on a US keyboard, Shift+2's e.key is
+// '@', which used to produce the unparseable "Control+Shift+@" — the reason the default
+// hotkey (Ctrl+Shift+2) couldn't even be re-recorded from what the pill displayed.
+function accelBaseKey(e) {
+  const c = e.code || '';
+  if (/^Digit[0-9]$/.test(c)) return c.slice(5);   // Digit2 -> "2"
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3);     // KeyS   -> "S"
+  if (/^F\d{1,2}$/.test(e.key)) return e.key;
+  return ACCEL_NAMED[e.key] || null;
 }
-function prettyAccel(a) {
-  return (a || '').replace('Control', 'Ctrl').replace('Super', 'Win').split('+').join(' + ');
+
+// Classifies one keydown during recording:
+//   { state:'pending' }        only modifier keys held so far, keep waiting
+//   { state:'ok', accel }      usable global-hotkey accelerator string
+//   { state:'bad', why }       a real key, but not acceptable — why is user-facing (zh)
+function classifyAccelerator(e) {
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return { state: 'pending' };
+  const key = accelBaseKey(e);
+  if (!key) return { state: 'bad', why: '這個按鍵不能當熱鍵' };
+  const mods = [];
+  if (e.ctrlKey) mods.push('Control');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+  // Shift alone doesn't count as a "real" modifier: Shift+S etc. would still steal a typing key.
+  const hasRealMod = e.ctrlKey || e.altKey || e.metaKey;
+  if (!hasRealMod && !BARE_OK(key)) {
+    return { state: 'bad', why: `${prettyAccel(mods.concat(key).join('+'))} 不能單獨使用，請加上 Ctrl、Alt 或 Win 鍵` };
+  }
+  return { state: 'ok', accel: mods.concat(key).join('+') };
 }
+function prettyAccel(a) { return accelTokens(a).join(' + '); } // pill display: spaced
+
 async function setupHotkeyUI() {
   const ortho = document.getElementById('ortho-pill');
   if (!ortho) return;
-  let current = (await window.mechmarkHost.getHotkey()) || 'Control+Shift+2';
+  const st = (await window.mechmarkHost.getHotkey()) || {};
+  let current = st.hotkey || st.default || 'Control+Shift+2';
   captureHotkeyAccel = current; refreshCaptureHotkeyDisplays(); // sync drop-hint + help panel
   let recording = false;
   const pill = document.createElement('button');
@@ -1394,26 +1533,81 @@ async function setupHotkeyUI() {
   const label = pill.querySelector('#hk-label');
   const show = (txt) => { label.textContent = txt; };
   show(prettyAccel(current));
+  if (st.registered === false) {
+    pill.classList.add('unbound');
+    // Delayed past the first-run help toast (800ms trigger, 4000ms shown, see below): toast()
+    // is a singleton element, so firing both close together would just have one clobber the
+    // other. 5200ms clears the help toast's display window before this one takes over.
+    setTimeout(() => toast(`截圖快捷鍵 ${prettyAccel(current)} 被其他程式佔用，點狀態列重新設定`, true, 5000), 5200);
+  }
 
   pill.addEventListener('click', () => {
     recording = !recording;
     pill.classList.toggle('recording', recording);
-    show(recording ? '按組合鍵…' : prettyAccel(current));
+    if (recording) {
+      show('按組合鍵…');
+      toast('按下新的組合鍵：需搭配 Ctrl / Alt / Win，或用 F1–F12、PrintScreen。Esc 取消', false, 3600);
+    } else show(prettyAccel(current));
   });
+
+  // Shared tail of the recording flow: exits recording state, pushes the accel to the main
+  // process, and reports the outcome. Called from both the keydown path below and the
+  // PrintScreen keyup workaround (see below) so they can't drift apart.
+  async function finishRecording(accel) {
+    recording = false; pill.classList.remove('recording');
+    const res = await window.mechmarkHost.setHotkey(accel);
+    if (res && res.ok) {
+      current = res.hotkey; show(prettyAccel(current));
+      captureHotkeyAccel = current; refreshCaptureHotkeyDisplays();
+      pill.classList.remove('unbound');
+      const collision = hotkeys.has(accel) || ['F1', 'F2', 'F8'].includes(accel);
+      toast(collision
+        ? `截圖快捷鍵已設為 ${prettyAccel(current)}（此鍵在視窗內原本的功能會被全域熱鍵蓋過）`
+        : `截圖快捷鍵已設為 ${prettyAccel(current)}`);
+    } else {
+      show(prettyAccel(current));
+      toast(res && res.reason === 'invalid' ? '這組按鍵格式無效，請重新設定' : `${prettyAccel(accel)} 已被其他程式佔用`, true);
+    }
+  }
 
   window.addEventListener('keydown', async (e) => {
     if (!recording || activeEditor) return;
     if (e.key === 'Escape') { recording = false; pill.classList.remove('recording'); show(prettyAccel(current)); e.preventDefault(); e.stopPropagation(); return; }
-    const accel = toAccelerator(e);
-    if (!accel) return; // wait for a complete, valid combo
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
+      // Live feedback while modifiers are held, so recording doesn't look inert (#1).
+      const mods = [];
+      if (e.ctrlKey) mods.push('Ctrl');
+      if (e.altKey) mods.push('Alt');
+      if (e.shiftKey) mods.push('Shift');
+      if (e.metaKey) mods.push('Win');
+      show(mods.length ? mods.join(' + ') + ' + …' : '按組合鍵…');
+      return; // not preventDefault: don't interfere with OS modifier handling
+    }
+    const r = classifyAccelerator(e);
+    if (r.state === 'bad') {
+      // Stay in recording state — the user can just press again immediately, instead of the
+      // old silent no-op that made the recorder look broken.
+      e.preventDefault(); e.stopPropagation();
+      toast(r.why, true);
+      return;
+    }
     e.preventDefault(); e.stopPropagation();
-    recording = false; pill.classList.remove('recording');
-    const res = await window.mechmarkHost.setHotkey(accel);
-    if (res && res.ok) { current = res.hotkey; show(prettyAccel(current)); captureHotkeyAccel = current; refreshCaptureHotkeyDisplays(); }
-    else { show(prettyAccel(current) + '（被佔用）'); setTimeout(() => show(prettyAccel(current)), 1400); }
+    await finishRecording(r.accel);
   }, true); // capture phase: intercept before the tool/keyboard handlers
+
+  window.addEventListener('keyup', async (e) => {
+    if (!recording || activeEditor) return;
+    // Chromium on Windows never fires 'keydown' for PrintScreen — only 'keyup'. It's the first
+    // key a screenshot-tool user reaches for, so without this it looks exactly like the old
+    // silent-no-op bug: press it during recording and nothing happens, because the keydown
+    // listener above never sees it at all. Restricted to this one key so it can't double-fire
+    // for keys the keydown listener already handled (recording is already false by then).
+    if (e.code !== 'PrintScreen' && e.key !== 'PrintScreen') return;
+    e.preventDefault(); e.stopPropagation();
+    const r = classifyAccelerator(e);
+    if (r.state === 'ok') await finishRecording(r.accel);
+  }, true);
 }
-if (window.mechmarkHost?.isElectron) setupHotkeyUI();
 
 // ===== Launch-at-login toggle (Electron only) =====
 async function setupStartupUI() {
@@ -1437,4 +1631,11 @@ async function setupStartupUI() {
     finally { pill.disabled = false; render(); }
   });
 }
-if (window.mechmarkHost?.isElectron) setupStartupUI();
+// Both pills insertAdjacentElement('afterend', …) on the same #ortho-pill anchor, so whichever
+// runs second ends up visually first. Sequencing them (rather than the old two independent
+// fire-and-forget calls, whose relative await-resolve order was unpredictable) fixes that:
+// running startup first, then hotkey, yields the stable left-to-right order
+// 正交鎖定 → 截圖快捷鍵 → 開機啟動.
+if (window.mechmarkHost?.isElectron) {
+  (async () => { await setupStartupUI(); await setupHotkeyUI(); })();
+}
