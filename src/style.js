@@ -13,7 +13,9 @@ export const current = {
   textSize: 15,
   textAlign: 'center', // free-text paragraph alignment: 'left' | 'center' | 'right'
   color: '#E5342B',  // stroke / line / border colour
-  lineStyle: 'solid', // 'solid' | 'dashed'
+  lineStyle: 'solid', // 'solid' | 'dashed' — fallback for pen/revcloud/baseline/select
+  shapeLineStyle: 'solid', // 'solid' | 'dashed' — remembered separately for rect + ellipse
+  strokeLineStyle: 'solid', // 'solid' | 'dashed' — remembered separately for line + arrow
   arrowEnds: 'one',   // 'one' | 'both' — arrow tool only
   arrowHead: 'arrow', // 'arrow' | 'dot' — arrow tool head style
   dimArrowEnds: 'both', // 'both' | 'one' — linear dimension arrowheads
@@ -52,15 +54,25 @@ export function dashFor(lineStyle, width) {
   return lineStyle === 'dashed' ? [Math.max(4, width * 2.5), Math.max(3, width * 1.8)] : null;
 }
 
+// Which `current` key a given tool id / object kind's dashed-or-solid choice
+// is remembered under. Shapes (rect/ellipse) and strokes (line/arrow) each
+// share their own remembered value; everything else falls back to `lineStyle`.
+export function lineStyleKeyFor(kindOrToolId) {
+  if (kindOrToolId === 'rect' || kindOrToolId === 'ellipse') return 'shapeLineStyle';
+  if (kindOrToolId === 'line' || kindOrToolId === 'arrow') return 'strokeLineStyle';
+  return 'lineStyle';
+}
+
 // A fresh style snapshot for a newly created object. `isDimension` selects the
-// thinner dimension line width.
-export function snapshot(isDimension = false) {
+// thinner dimension line width. `kind` (tool id / object kind) selects which
+// remembered lineStyle to use — see lineStyleKeyFor.
+export function snapshot(isDimension = false, kind) {
   return {
     lineWidth: isDimension ? current.dimLineWidth : current.lineWidth,
     textSize: current.textSize,
     textAlign: current.textAlign,
     color: current.color,
-    lineStyle: current.lineStyle,
+    lineStyle: current[lineStyleKeyFor(kind)],
     arrowEnds: current.arrowEnds,
     arrowHead: current.arrowHead,
     dimArrowEnds: current.dimArrowEnds,

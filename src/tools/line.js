@@ -43,12 +43,12 @@ export const tool = {
   onPointerUp(p, env) {
     if (!st) return;
     st.b = endPoint(env, p);
-    const o = { kind: 'line', style: style.snapshot(false), a: st.a, b: st.b };
+    const o = { kind: 'line', style: style.snapshot(false, 'line'), a: st.a, b: st.b };
     reset();
     if (dist(o.a, o.b) >= env.px(4)) env.addObject(o);
   },
   onKeyDown(ev) { if (ev.key === 'Escape' && st) { reset(); return true; } return false; },
-  drawPreview(ctx) { if (st && dist(st.a, st.b) > 0.5) render(ctx, { style: style.snapshot(false), a: st.a, b: st.b }); },
+  drawPreview(ctx) { if (st && dist(st.a, st.b) > 0.5) render(ctx, { style: style.snapshot(false, 'line'), a: st.a, b: st.b }); },
 };
 
 export default { id: 'line', hotkey: 'i', icon: 'ic-line', label: '直線', group: 3, isDimension: false, tool, type };

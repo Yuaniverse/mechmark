@@ -59,12 +59,12 @@ export const tool = {
   onPointerUp(p, env) {
     if (!st) return;
     st.b = endPoint(env, p);
-    const o = { kind: 'arrow', style: style.snapshot(false), a: st.a, b: st.b };
+    const o = { kind: 'arrow', style: style.snapshot(false, 'arrow'), a: st.a, b: st.b };
     reset();
     if (dist(o.a, o.b) >= env.px(4)) env.addObject(o);
   },
   onKeyDown(ev) { if (ev.key === 'Escape' && st) { reset(); return true; } return false; },
-  drawPreview(ctx) { if (st && dist(st.a, st.b) > 0.5) render(ctx, { style: style.snapshot(false), a: st.a, b: st.b }); },
+  drawPreview(ctx) { if (st && dist(st.a, st.b) > 0.5) render(ctx, { style: style.snapshot(false, 'arrow'), a: st.a, b: st.b }); },
 };
 
 export default { id: 'arrow', hotkey: 'a', icon: 'ic-arrow', label: '箭頭', group: 3, isDimension: false, tool, type };

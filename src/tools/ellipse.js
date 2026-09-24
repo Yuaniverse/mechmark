@@ -95,7 +95,7 @@ function makeObj(a, b, shift) {
   let ry = Math.abs(b.y - a.y) / 2;
   if (shift) { const r = Math.max(rx, ry); rx = r; ry = r; }
   return {
-    kind: 'ellipse', style: style.snapshot(false),
+    kind: 'ellipse', style: style.snapshot(false, 'ellipse'),
     cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, rx, ry,
   };
 }

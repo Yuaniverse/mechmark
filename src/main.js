@@ -369,7 +369,8 @@ function reflectStyleBar(sel) {
     const on = sw.dataset.color?.toLowerCase() === (activeColor || '').toLowerCase();
     sw.classList.toggle('active', on);
   });
-  document.querySelectorAll('#lineStyle .seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === s.lineStyle));
+  const activeLineStyle = sel ? s.lineStyle : style.current[style.lineStyleKeyFor(app.activeToolId)];
+  document.querySelectorAll('#lineStyle .seg-cell').forEach((c) => c.classList.toggle('active', c.dataset.linestyle === activeLineStyle));
   const selectedText = [...app.selection].map((id) => scene.byId(id)).filter((o) => o?.kind === 'text');
   let textAlignValue = activeEditor?.isTextEditor ? activeEditor.textAlign : style.current.textAlign;
   let textAlignMixed = false;
@@ -555,9 +556,27 @@ function applyColor(value) {
   }
   applyStyle('color', value);
 }
+// Line-style edits target the group-specific remembered value (shapeLineStyle
+// for rect/ellipse, strokeLineStyle for line/arrow) when in that tool's
+// context or when the selection is made of that group; everything else falls
+// back to the shared `lineStyle` (mirrors applyColor's highlighter handling).
+function applyLineStyle(value) {
+  const selected = [...app.selection].map((id) => scene.byId(id)).filter(Boolean);
+  if (selected.length) {
+    const keys = new Set(selected.map((o) => style.lineStyleKeyFor(o.kind)));
+    for (const key of keys) style.set(key, value);
+    scene.commit();
+    for (const o of selected) o.style.lineStyle = value;
+    app.requestRender();
+    reflectStyleBar(selectedObj());
+    return;
+  }
+  style.set(style.lineStyleKeyFor(app.activeToolId), value);
+  reflectStyleBar(null);
+}
 document.getElementById('lineStyle').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;
-  applyStyle('lineStyle', c.dataset.linestyle);
+  applyLineStyle(c.dataset.linestyle);
 });
 document.getElementById('textAlign').addEventListener('click', (e) => {
   const c = e.target.closest('.seg-cell'); if (!c) return;

@@ -67,7 +67,7 @@ const reset = () => { st = null; };
 function makeObj(a, b, shift) {
   let w = b.x - a.x, h = b.y - a.y;
   if (shift) { const s = Math.max(Math.abs(w), Math.abs(h)); w = Math.sign(w) * s; h = Math.sign(h) * s; }
-  return { kind: 'rect', style: style.snapshot(false), x: a.x, y: a.y, w, h };
+  return { kind: 'rect', style: style.snapshot(false, 'rect'), x: a.x, y: a.y, w, h };
 }
 
 export const tool = {
