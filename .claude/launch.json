@@ -7,6 +7,13 @@
       "runtimeArgs": ["run", "dev"],
       "port": 5174,
       "autoPort": true
+    },
+    {
+      "name": "usage-dashboard",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/usage-dashboard.js"],
+      "env": { "NO_OPEN": "1" },
+      "port": 5175
     }
   ]
 }

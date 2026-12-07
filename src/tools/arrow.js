@@ -44,6 +44,7 @@ export const type = {
     o[id] = env?.shiftDown ? snapAngle(fixed, p, 45) : { x: p.x, y: p.y };
   },
   translate(o, dx, dy) { o.a = { x: o.a.x + dx, y: o.a.y + dy }; o.b = { x: o.b.x + dx, y: o.b.y + dy }; },
+  rotate90(o, R) { o.a = R(o.a); o.b = R(o.b); },
   reverse(o) { const t = o.a; o.a = o.b; o.b = t; },
 };
 

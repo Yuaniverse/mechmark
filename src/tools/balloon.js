@@ -4,13 +4,10 @@
 // arrow; or a plain CLICK (no drag) → a bare numbered balloon, no arrow.
 // Press R on a selected balloon to toggle its arrow.
 //
-// Numbering policy: auto-numbering continues from the last placed/confirmed
-// number (+1), NOT the smallest unused one. Delete (keep-gap) only frees that
-// single number so a later balloon can refill it; Shift+Delete instead
-// renumbers every remaining balloon above the deleted number down by one
-// (select.js / main.js drive both through the api below). Manually typing a
-// number that collides with another balloon is still allowed, but surfaces a
-// toast so the mistake is visible (see select.js's editText onCommit).
+// Numbers and uppercase letters have independent sequences. Each balloon
+// remembers its mode, so copying/deleting it never depends on the active tool.
+// Delete frees a gap for later refill; Shift+Delete closes gaps in that mode.
+// Sequence state lives on Scene, alongside its undo/redo and editable PNG data.
 
 import { sub, add, scale, norm, dist, angleOf, distToSegment, bboxOf } from '../geom.js';
 import { drawIsoArrow, arrowBase, arrowLen, measureLabel, setFont, strokePath } from '../draw.js';
@@ -36,47 +33,95 @@ function extentRadius(o) {
   return Math.max(radiusEstimate(o), drawn) + (o.style.lineWidth || 0) / 2;
 }
 
-// A balloon's label only "counts" as a number when it's a bare positive
-// integer (matches the old nextNumber() rule) — non-numeric labels (e.g. a
-// part code) are ignored by every numbering operation below.
-function parseNum(txt) {
+function parseIndex(txt, mode) {
   const t = String(txt ?? '').trim();
   if (t === '') return null;
-  const n = Number(t);
-  return (Number.isInteger(n) && n > 0) ? n : null;
+  if (mode === 'number') {
+    const n = Number(t);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  if (mode !== 'alpha' || !/^[a-z]+$/i.test(t)) return null;
+  let n = 0;
+  for (const c of t.toUpperCase()) {
+    n = n * 26 + c.charCodeAt(0) - 64;
+    if (!Number.isSafeInteger(n)) return null;
+  }
+  return n;
 }
 
-// Session-level auto-numbering state — deliberately NOT part of the scene/undo
-// snapshot (scene.js only snapshots the object list). `freed` holds numbers
-// released by a keep-gap delete; `lastPlaced` is the last number actually
-// committed to a balloon. After an undo/redo these can drift from the scene
-// (e.g. lastPlaced may no longer belong to any live balloon, or a freed number
-// may already be back in use) — nextNumber() tolerates that by re-checking
-// against `used` every time rather than trusting this state blindly, so the
-// worst case after undo is just a slightly different next-number guess, never
-// a duplicate.
-const freed = new Set();
-let lastPlaced = 0;
-
-// Auto-number: continue from the last placed number, refilling a freed gap
-// first if one exists and isn't already back in use.
-function nextNumber(scene) {
-  const used = new Set();
-  for (const o of scene.objects) {
-    if (o.kind !== 'balloon') continue;
-    const n = parseNum(o.text);
-    if (n !== null) used.add(n);
+function formatIndex(n, mode) {
+  if (mode === 'number') return String(n);
+  let text = '';
+  while (n > 0) {
+    n--;
+    text = String.fromCharCode(65 + n % 26) + text;
+    n = Math.floor(n / 26);
   }
+  return text;
+}
+
+function modeFor(o) {
+  if (o?.kind !== 'balloon') return null;
+  if (o.numberingMode === 'number' || o.numberingMode === 'alpha') return o.numberingMode;
+  // Legacy numeric balloons join the numeric sequence. Legacy letter/part
+  // codes remain free text: their meaning cannot be inferred from spelling.
+  return o.numberingMode == null && parseIndex(o.text, 'number') !== null ? 'number' : null;
+}
+
+function sequenceFor(o) {
+  const mode = modeFor(o);
+  const index = parseIndex(o?.text, mode);
+  return index === null ? null : { mode, index };
+}
+
+function normalizeText(o, text) {
+  const t = String(text ?? '').trim();
+  const mode = modeFor(o);
+  return mode === 'alpha' && parseIndex(t, mode) !== null ? t.toUpperCase() : t;
+}
+
+function usedIndices(scene, mode) {
+  return new Set(scene.objects.map(sequenceFor).filter((s) => s?.mode === mode).map((s) => s.index));
+}
+
+// Free-text labels do not drive a sequence, but still reserve their spelling
+// so an automatically generated label cannot visually duplicate an old code.
+function occupiedIndices(scene, mode) {
+  return new Set(scene.objects.filter((o) => o.kind === 'balloon')
+    .map((o) => parseIndex(o.text, mode)).filter((n) => n !== null));
+}
+
+function stateFor(scene, mode, create = false) {
+  const saved = scene.balloonNumbering?.[mode];
+  // Editable PNG metadata is optional, and old files have no sequence state.
+  const state = {
+    lastPlaced: Number.isSafeInteger(saved?.lastPlaced) && saved.lastPlaced >= 0 ? saved.lastPlaced : 0,
+    freed: Array.isArray(saved?.freed) ? saved.freed.filter((n) => Number.isSafeInteger(n) && n > 0) : [],
+  };
+  if (create) {
+    scene.balloonNumbering ??= {};
+    scene.balloonNumbering[mode] = state;
+  }
+  return state;
+}
+
+function nextLabel(scene, mode) {
+  const used = usedIndices(scene, mode), occupied = occupiedIndices(scene, mode), state = stateFor(scene, mode);
   let refill = null;
-  for (const n of freed) {
-    if (used.has(n)) continue;
+  for (const n of state.freed) {
+    if (occupied.has(n)) continue;
     if (refill === null || n < refill) refill = n;
   }
-  if (refill !== null) return refill;
-  const base = used.has(lastPlaced) ? lastPlaced : Math.max(0, ...used);
+  if (refill !== null) return formatIndex(refill, mode);
+  const base = used.has(state.lastPlaced) ? state.lastPlaced : Math.max(0, ...used);
   let n = base + 1;
-  while (used.has(n)) n++;
-  return n;
+  // No unsafe integer may enter the sequence (or produce an infinite loop).
+  if (!Number.isSafeInteger(n)) n = 1;
+  while (occupied.has(n)) {
+    n++;
+    if (!Number.isSafeInteger(n)) n = 1;
+  }
+  return formatIndex(n, mode);
 }
 
 function render(ctx, o, env, { ghost = false } = {}) {
@@ -142,7 +187,8 @@ export const type = {
     o.center = { x: o.center.x + dx, y: o.center.y + dy };
     if (o.target) o.target = { x: o.target.x + dx, y: o.target.y + dy };
   },
-  editText(o) { return { get: () => String(o.text ?? ''), set: (t) => { o.text = t; }, pos: () => o.center }; },
+  rotate90(o, R) { o.center = R(o.center); if (o.target) o.target = R(o.target); }, // number stays upright
+  editText(o) { return { get: () => String(o.text ?? ''), set: (t) => { o.text = normalizeText(o, t); }, pos: () => o.center }; },
   // The centre handle sits exactly where a user double-clicks to renumber —
   // let it fall through to editText (same rationale as fcf.js) instead of
   // being swallowed as a handle double-click. The target handle keeps the
@@ -162,6 +208,7 @@ let st = null;
 const reset = () => { st = null; };
 
 export const tool = {
+  mode: 'number',
   reset,
   onPointerDown(p) { st = { down: { ...p }, cur: { ...p }, moved: false }; },
   onPointerMove(p) {
@@ -177,18 +224,15 @@ export const tool = {
     const center = { ...p };
     const target = arrow ? { ...st.down } : null;
     reset();
-    const num = String(nextNumber(env.scene));
-    const base = { kind: 'balloon', style: style.snapshotForWidth('balloonLineWidth'), center, target, arrow };
+    const num = nextLabel(env.scene, tool.mode);
+    const base = { kind: 'balloon', numberingMode: tool.mode, style: style.snapshotForWidth('balloonLineWidth'), center, target, arrow };
     // Shared by onCommit/onCancel: commit the balloon, then record its final
     // number for the next auto-number and flag a manual duplicate (the check
     // must run AFTER addObject so the new balloon is in scene.objects too).
     const finalize = (text) => {
-      const obj = env.addObject({ ...base, text });
-      const n = api.parseNumber(text);
-      if (n === null) return;
-      api.noteCommitted(n);
-      const dup = env.scene.objects.some((o) => o.kind === 'balloon' && o.id !== obj.id && api.parseNumber(o.text) === n);
-      if (dup) env.toast?.(`球標編號 ${n} 重複`, true, 3000);
+      const obj = env.addObject({ ...base, text: normalizeText(base, text) });
+      api.noteCommitted(env.scene, obj);
+      if (api.hasDuplicate(env.scene, obj)) env.toast?.(`球標編號 ${obj.text} 重複`, true, 3000);
     };
     env.beginTextInput({
       worldPos: { ...center }, fontSize: base.style.textSize, color: base.style.color,
@@ -201,49 +245,60 @@ export const tool = {
   drawPreview(ctx, env) {
     if (!st) return;
     const arrow = st.moved && dist(st.down, st.cur) > DRAG_MIN;
-    render(ctx, { style: style.snapshotForWidth('balloonLineWidth'), center: st.cur, target: arrow ? st.down : null, arrow, text: String(nextNumber(env.scene)) }, env, { ghost: true });
+    render(ctx, { style: style.snapshotForWidth('balloonLineWidth'), center: st.cur, target: arrow ? st.down : null, arrow, text: nextLabel(env.scene, tool.mode) }, env, { ghost: true });
   },
 };
 
 // Exposed to main.js (delete/paste flows) and select.js (manual-edit flow) so
 // they never have to re-implement the numbering rules above.
 export const api = {
-  next: (scene) => nextNumber(scene),
-  parseNumber: (txt) => parseNum(txt),
-  // A newly opened document starts a new numbering session. Existing balloons
-  // in a restored editable PNG still remain authoritative because nextNumber()
-  // derives its fallback from the live scene when this state is empty.
-  reset() {
-    freed.clear();
-    lastPlaced = 0;
+  next: (scene, mode = tool.mode) => nextLabel(scene, mode),
+  parseNumber: (txt) => parseIndex(txt, 'number'),
+  modeFor, sequenceFor, normalizeText,
+  hasDuplicate(scene, obj) {
+    const s = sequenceFor(obj);
+    return !!s && scene.objects.some((o) => {
+      return o.id !== obj.id && o.kind === 'balloon' && parseIndex(o.text, s.mode) === s.index;
+    });
   },
-  // Call once a balloon's number is actually committed (placed, confirmed
-  // edit, or pasted) so the next auto-number continues from it.
-  noteCommitted(n) {
-    if (!Number.isInteger(n) || n <= 0) return;
-    lastPlaced = n;
-    freed.delete(n);
+  reset(scene) { scene.balloonNumbering = null; },
+  // Call under the SAME scene.commit() as the object change.
+  noteCommitted(scene, obj) {
+    const s = sequenceFor(obj);
+    if (!s) return;
+    const state = stateFor(scene, s.mode, true);
+    state.lastPlaced = s.index;
+    state.freed = state.freed.filter((n) => n !== s.index);
+    scene.notifyChanged?.();
   },
-  // Keep-gap delete: numbers become refillable but nothing else renumbers.
-  noteDeleted(nums) {
-    for (const n of nums) if (Number.isInteger(n) && n > 0) freed.add(n);
-  },
-  // Shift+Delete: close the gap(s) by shifting every surviving balloon whose
-  // number is above a deleted one down by the count of deleted numbers below
-  // it. Deliberately does NOT add the deleted numbers to `freed` — they're
-  // consumed by the renumbering, not left as a gap to refill later.
-  renumberAfterDelete(scene, deletedNums) {
-    const dels = [...deletedNums].filter((n) => Number.isInteger(n) && n > 0);
-    if (!dels.length) return;
-    for (const o of scene.objects) {
-      if (o.kind !== 'balloon') continue;
-      const n = parseNum(o.text);
-      if (n === null) continue;
-      const shift = dels.filter((d) => d < n).length;
-      if (shift) o.text = String(n - shift);
+  noteDeleted(scene, objects) {
+    for (const o of objects) {
+      const s = sequenceFor(o);
+      if (!s) continue;
+      const state = stateFor(scene, s.mode, true);
+      if (!state.freed.includes(s.index)) state.freed.push(s.index);
     }
-    const shiftLast = dels.filter((d) => d < lastPlaced).length;
-    if (shiftLast) lastPlaced -= shiftLast;
+    scene.notifyChanged?.();
+  },
+  renumberAfterDelete(scene, objects) {
+    for (const mode of ['number', 'alpha']) {
+      const occupied = occupiedIndices(scene, mode);
+      // Deleting repeated labels only closes an actual gap, once. A label
+      // still present on another balloon must not shift the rest into it.
+      const deleted = objects.map(sequenceFor)
+        .filter((s) => s?.mode === mode && !occupied.has(s.index));
+      const dels = [...new Set(deleted.map((s) => s.index))];
+      if (!dels.length) continue;
+      const shift = (n) => dels.filter((d) => d < n).length;
+      for (const o of scene.objects) {
+        const s = sequenceFor(o);
+        if (s?.mode === mode) o.text = formatIndex(s.index - shift(s.index), mode);
+      }
+      const state = stateFor(scene, mode, true);
+      state.lastPlaced -= shift(state.lastPlaced);
+      state.freed = [...new Set(state.freed.filter((n) => !dels.includes(n)).map((n) => n - shift(n)))];
+    }
+    scene.notifyChanged?.();
   },
 };
 

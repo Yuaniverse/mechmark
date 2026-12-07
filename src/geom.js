@@ -34,12 +34,15 @@ export function projectToLine(p, a, b) {
   return add(a, scale(ab, t));
 }
 
-// Distance from p to the *segment* A-B.
-export function distToSegment(p, a, b) {
+// Point of the *segment* A-B closest to p.
+export function closestOnSegment(p, a, b) {
   const ab = sub(b, a);
   const t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / (dot(ab, ab) || 1)));
-  return dist(p, add(a, scale(ab, t)));
+  return add(a, scale(ab, t));
 }
+
+// Distance from p to the *segment* A-B.
+export const distToSegment = (p, a, b) => dist(p, closestOnSegment(p, a, b));
 
 // Intersection of infinite lines (p1->p2) and (p3->p4). Null if parallel.
 export function lineIntersection(p1, p2, p3, p4) {

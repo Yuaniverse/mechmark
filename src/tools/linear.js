@@ -12,8 +12,9 @@ import {
   drawDimensionLine, drawExtensionLine, arrowLen, computeDimStage,
   boundsFromPoints, unionBounds, labelBounds, labelMetrics, isoArrowBounds,
 } from '../draw.js';
+import { normAngle } from '../turned-box.js';
 import * as style from '../style.js';
-import { axisSnap, SNAP_CAPTURE_TOL, SNAP_RELEASE_TOL } from '../snap.js';
+import { axisSnap, dimSnap, drawSnapMarker, SNAP_CAPTURE_TOL, SNAP_RELEASE_TOL } from '../snap.js';
 
 const GAP = 4, OVER = 7;
 
@@ -210,6 +211,17 @@ export const type = {
     }
   },
 
+  // Targets a new dimension's points can snap to (see snap.js dimSnap): both
+  // measured points and arrow tips, plus the dimension and extension lines.
+  snapGeometry(o) {
+    const { A, B } = ends(o);
+    const tip = (end, m, over) => add(end, scale(norm(sub(end, m)), over ?? OVER));
+    return {
+      points: [o.a, o.b, A, B],
+      segs: [[A, B], [o.a, tip(A, o.a, o.extOver?.a)], [o.b, tip(B, o.b, o.extOver?.b)]],
+    };
+  },
+
   // Magnetic snap while dragging (called by select.js before moveHandle, unless
   // Alt is held). Returns { p, guides, sticky }: p is the snapped world point
   // (== input when nothing snaps); guides are world segments to highlight the
@@ -298,6 +310,34 @@ export const type = {
     // together, so it needs no adjustment here.
   },
 
+  // Quarter turn with the image: horizontal <-> vertical, aligned angle turns
+  // by 90°. The dimension line keeps passing through the turned end A, so
+  // labelT (offset along A->B) and extOver need no change.
+  rotate90(o, R, dir) {
+    freezeAlignedGeometry(o);
+    const A2 = R(ends(o).A);
+    o.a = R(o.a); o.b = R(o.b);
+    if (o.axis === 'horizontal') o.axis = 'vertical';
+    else if (o.axis === 'vertical') o.axis = 'horizontal';
+    else if (Number.isFinite(o.alignedAngle)) o.alignedAngle += dir * Math.PI / 2;
+    o.level = levelFrom(o.a, o.b, o.axis, A2, o.alignedAngle);
+  },
+  // Any-angle image turn: a horizontal/vertical dimension becomes an aligned one
+  // with a frozen angle (and turns back into horizontal/vertical if it lands
+  // exactly there), so witness lines and the measured length stay as drawn.
+  rotateBy(o, R, theta) {
+    freezeAlignedGeometry(o);
+    const A2 = R(ends(o).A);
+    const base = o.axis === 'horizontal' ? 0 : o.axis === 'vertical' ? Math.PI / 2 : o.alignedAngle;
+    const angle = normAngle(base + theta);
+    o.a = R(o.a); o.b = R(o.b);
+    delete o.alignedAngle;
+    if (Math.abs(Math.sin(angle)) < 1e-9) o.axis = 'horizontal';
+    else if (Math.abs(Math.cos(angle)) < 1e-9) o.axis = 'vertical';
+    else { o.axis = 'aligned'; o.alignedAngle = angle; }
+    o.level = levelFrom(o.a, o.b, o.axis, A2, o.alignedAngle);
+  },
+
   editText(o) { return { get: () => o.text, set: (t) => { o.text = t; }, pos: () => o._labelPos }; },
   // R key: single-arrow mode moves the head to the other end; double-arrow mode
   // toggles back-to-back (outward) ↔ face-to-face (inward)
@@ -309,7 +349,18 @@ export const type = {
 
 // ---- creation state machine ----
 let st = null;
-const reset = () => { st = null; };
+let snapHit = null; // current dimSnap hit while picking a point (also drives the marker)
+const reset = () => { st = null; snapHit = null; };
+
+// Pull a picked point onto a nearby existing dimension (Alt held = off). Only
+// for the measured points: placing the dimension line (stage 2) stays free.
+const picking = () => !st || st.stage === 1 || st.stage === 'chain';
+function pickPoint(p, env, ev) {
+  if (!picking() || ev?.altKey) { snapHit = null; return p; }
+  const r = dimSnap(p, env, { held: snapHit?.key, from: st?.a });
+  snapHit = r.hit;
+  return r.p;
+}
 
 // Continue from a finished segment in chain mode (#4): next dimension starts
 // at prevB, sharing axis & level. (Baseline/parallel dimensioning — stepping
@@ -334,7 +385,9 @@ function openInput(env, obj, onDone) {
 export const tool = {
   reset,
   mode: 'single', // 'single' | 'chain' — picked from the linear combo's flyout ('基準標尺' is the separate baseline.js tool)
-  onPointerDown(p, env) {
+  onPointerDown(raw, env, ev) {
+    const p = pickPoint(raw, env, ev);
+    snapHit = null; // the next point starts its own snap
     if (!st) { st = { stage: 1, a: { ...p } }; return; }
     if (st.stage === 'chain') {
       st.b = { ...p };
@@ -359,7 +412,8 @@ export const tool = {
       openInput(env, obj, () => { tool.mode !== 'single' ? seedChain(obj) : reset(); });
     }
   },
-  onPointerMove(p, env) {
+  onPointerMove(raw, env, ev) {
+    const p = pickPoint(raw, env, ev); // also on idle hover: shows the marker before click 1
     if (!st) return;
     if (st.stage === 1) st._preview = { ...p };
     else if (st.stage === 2) { st._cur = { ...p }; st.level = levelFrom(st.a, st.b, st.axis, p, st.alignedAngle); }
@@ -393,6 +447,11 @@ export const tool = {
     } else if ((st.stage === 2 || st.stage === 'chain') && st.b) {
       render(ctx, makeObj(st), env);
     }
+  },
+  // Only drawn while the pointer is over the canvas. The object check hides the
+  // marker at once when its dimension was undone/deleted under a still cursor.
+  drawCursor(ctx, pos, env) {
+    if (snapHit && picking() && env.scene.byId(snapHit.objId)) drawSnapMarker(ctx, env, snapHit);
   },
 };
 

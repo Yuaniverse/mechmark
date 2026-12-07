@@ -10,7 +10,13 @@
 // which is display-only: scene.baseImage stays the original, so autosave,
 // copy, save and undo snapshots never contain an unapplied preview.
 
-import { sampleBorderSeeds, computeReach, applyMatte } from '../matte.js';
+import { sampleBorderSeeds, sampleRowBackground, computeReach, applyMatte } from '../matte.js';
+import { isTexturedBorder, refineMatte } from '../grabcut.js';
+
+// Photos on a textured surface (carpet, fabric) are detected from the image
+// border and get the GrabCut refinement instead of the plain flood matte.
+// It takes ~0.5-1 s, so slider changes re-run it debounced, not per frame.
+const PHOTO_RERUN_DELAY = 250;
 
 const TOL_MIN = 4, TOL_MAX = 96;
 let tol = 28;
@@ -19,6 +25,10 @@ let internalMutation = false; // guards the scene.onChange watcher during our ow
 let deps = null; // { app, scene, toast }
 let els = null;
 let pendingTolUpdate = false;
+
+// A row-matched background is much more specific than a whole-image color
+// cluster. Keep the slider useful for soft edges without erasing pale parts.
+const ROW_TOL_SCALE = 0.45;
 
 function reset() { cancelPreviewInternal(); }
 
@@ -63,13 +73,17 @@ function startAutoPreview() {
   setTimeout(() => {
     const { w, h } = scene.imageSize;
     const { data: src } = imageToImageData(scene.baseImage, w, h);
-    const seeds = sampleBorderSeeds(src.data, w, h);
+    const rowBackground = sampleRowBackground(src.data, w, h);
+    const seeds = rowBackground ? [] : sampleBorderSeeds(src.data, w, h);
     const seedIdxs = allBorderIdxs(w, h);
-    const capQ = Math.ceil(1.35 * TOL_MAX);
-    const reach = computeReach(src.data, w, h, seeds, seedIdxs, capQ);
+    const matteTol = rowBackground ? tol * ROW_TOL_SCALE : tol;
+    const capQ = Math.ceil(1.35 * TOL_MAX * (rowBackground ? ROW_TOL_SCALE : 1));
+    const reach = computeReach(src.data, w, h, seeds, seedIdxs, capQ, rowBackground);
+    const photo = !rowBackground && isTexturedBorder(src.data, w, h);
 
     const out = new ImageData(w, h);
-    applyMatte(src.data, out.data, reach, tol, seeds);
+    if (photo) writeRefined(src.data, out.data, refineMatte(src.data, w, h, reach, tol));
+    else applyMatte(src.data, out.data, reach, matteTol, seeds, rowBackground);
 
     const cv = document.createElement('canvas');
     cv.width = w; cv.height = h;
@@ -78,8 +92,9 @@ function startAutoPreview() {
 
     prev = {
       orig: scene.baseImage, origW: w, origH: h, origAlpha: scene.imageHasAlpha,
-      src, out, reach, seeds, cv, cctx,
+      src, out, reach, seeds, rowBackground, cv, cctx, photo, photoTimer: 0,
     };
+    if (photo) toast('偵測到照片背景，已改用照片去背');
 
     // Display-only: no commit/onChange while merely previewing, and the
     // original stays in baseImage for autosave/copy/export until 套用.
@@ -92,9 +107,37 @@ function startAutoPreview() {
   }, 0);
 }
 
+// Refined alpha replaces the flood alpha; colours stay the source colours.
+function writeRefined(src, out, alpha) {
+  for (let i = 0, p = 0; p < alpha.length; p++, i += 4) {
+    out[i] = src[i]; out[i + 1] = src[i + 1]; out[i + 2] = src[i + 2];
+    out[i + 3] = Math.min(src[i + 3], alpha[p]);
+  }
+}
+
+function flushPhoto(session) {
+  clearTimeout(session.photoTimer);
+  session.photoTimer = 0;
+  const { src, out, reach, origW: w, origH: h } = session;
+  writeRefined(src.data, out.data, refineMatte(src.data, w, h, reach, tol));
+  session.cctx.putImageData(out, 0, 0);
+  deps.app.requestRender();
+}
+
+function rerunPhoto() {
+  const session = prev;
+  clearTimeout(session.photoTimer);
+  session.photoTimer = setTimeout(() => {
+    if (prev === session) flushPhoto(session); // else applied / cancelled meanwhile
+  }, PHOTO_RERUN_DELAY);
+}
+
 function rerunTol() {
   if (!prev) return;
-  applyMatte(prev.src.data, prev.out.data, prev.reach, tol, prev.seeds);
+  if (prev.photo) { rerunPhoto(); return; }
+  const matteTol = prev.rowBackground ? tol * ROW_TOL_SCALE : tol;
+  applyMatte(prev.src.data, prev.out.data, prev.reach, matteTol,
+    prev.seeds, prev.rowBackground);
   prev.cctx.putImageData(prev.out, 0, 0);
   deps.app.requestRender();
 }
@@ -110,6 +153,8 @@ function onTolInput() {
 
 function applyPreview() {
   if (!prev) return;
+  // a slider change still waiting for its debounced re-run must land first
+  if (prev.photoTimer) flushPhoto(prev);
   const { scene, toast } = deps;
   const { cv, origW, origH } = prev;
   // The preview was display-only, so baseImage is still the original and the

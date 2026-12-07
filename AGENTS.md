@@ -45,6 +45,11 @@ src/
     linear.js    — Linear dimension (reference implementation for all dimension tools).
                    Also owns continuous/chain mode: tool.mode = 'single' | 'chain', set from the
                    linear combo's flyout in main.js. There is no separate chain tool module.
+                   Picking a measured point (single + chain) snaps to nearby existing
+                   dimensions via snap.js dimSnap() (Alt = off; marker in tool.drawCursor).
+                   A type opts in as a target with snapGeometry(o) → {points, segs};
+                   linear and baseline have it. Tests: `node dev/dim-snap-test.mjs`,
+                   `python dev/dim-snap-e2e.py` (needs npm run dev).
     baseline.js  — Baseline/parallel dimension stack (ISO 129): click a baseline edge, then each
                    further click drops one kind:'linear' segment (foot->target) stacked outward;
                    edge + segments share a plain-string groupId (never an object reference) for
@@ -59,12 +64,16 @@ src/
     text.js      — Free text
     pen.js       — Freehand pen
     highlighter.js — Highlighter (separate color/width from main style)
-    balloon.js   — Part number balloon (Phase 2 item). Auto-numbering continues from the
-                   last placed number (+1), not the smallest unused one; plain Delete keeps
-                   the gap (refilled later), Shift+Delete renumbers everything above it down.
-                   Exposes an `api` (next/parseNumber/noteCommitted/noteDeleted/
-                   renumberAfterDelete) that main.js (delete/paste) and select.js (manual
-                   renumber) call into rather than reimplementing the numbering rules.
+    balloon.js   — Part number balloon with independent numeric and uppercase-letter
+                   sequences (A…Z, AA…). The top style bar sets tool.mode for new balloons;
+                   each object stores numberingMode. Legacy numeric labels join the numeric
+                   sequence; legacy letter/part codes stay free text. Delete frees gaps;
+                   Shift+Delete closes gaps within each affected mode. Scene.balloonNumbering
+                   stores lastPlaced/freed per mode, included in undo and editable PNGs.
+                   api.next(scene, mode) returns a label string; sequenceFor/normalizeText/
+                   hasDuplicate centralise classification, formatting and duplicate checks.
+                   noteCommitted(scene, object), noteDeleted(scene, removedObjects) and
+                   renumberAfterDelete(scene, removedObjects) run under the object's commit.
 
 electron/
   main.js        — Electron main process: app:// protocol, BrowserWindow, system tray, global hotkey, settings

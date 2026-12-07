@@ -41,7 +41,11 @@
   <symbol id="ic-arrow-both" viewBox="0 0 24 24"><path d="M5 19 L19 5"></path><path d="M19 5 L12.5 6 M19 5 L18 11.5"></path><path d="M5 19 L11.5 18 M5 19 L6 12.5"></path></symbol>
   <symbol id="ic-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="1.5"></rect><path d="M5 16 V5 a1 1 0 0 1 1 -1 H14"></path></symbol>
   <symbol id="ic-save" viewBox="0 0 24 24"><path d="M5 4 H16 L20 8 V20 H5 Z"></path><path d="M8 4 V9 H15"></path><path d="M8 20 V14 H17 V20"></path></symbol>
+  <symbol id="ic-pin" viewBox="0 0 24 24"><path d="M9 3 H15 M9 3 V9 L6 13 V15 H18 V13 L15 9 V3 M12 15 V22"></path></symbol>
   <symbol id="ic-undo" viewBox="0 0 24 24"><path d="M8 6 L3 11 L8 16"></path><path d="M3 11 H14 a6 6 0 0 1 6 6 V18"></path></symbol>
+  <!-- rotate-image icons: a picture frame + arrow, so they never read as undo/redo -->
+  <symbol id="ic-rot-left" viewBox="0 0 24 24"><rect x="9" y="10" width="12" height="11" rx="1.5"></rect><path d="M15 4 H10 a5 5 0 0 0 -5 5 V12"></path><path d="M2.5 9.5 L5 12 L7.5 9.5"></path></symbol>
+  <symbol id="ic-rot-right" viewBox="0 0 24 24"><rect x="3" y="10" width="12" height="11" rx="1.5"></rect><path d="M9 4 H14 a5 5 0 0 1 5 5 V12"></path><path d="M16.5 9.5 L19 12 L21.5 9.5"></path></symbol>
   <symbol id="ic-redo" viewBox="0 0 24 24"><path d="M16 6 L21 11 L16 16"></path><path d="M21 11 H10 a6 6 0 0 0 -6 6 V18"></path></symbol>
   <symbol id="ic-open" viewBox="0 0 24 24"><path d="M3 7 V18 H21 L23 10 H9 L7 7 H3 Z"></path><path d="M3 7 V5 H9 L11 7"></path></symbol>
   <symbol id="ic-clear" viewBox="0 0 24 24"><path d="M5 7 H19 M9 7 V5 H15 V7 M7 7 V19 H17 V7 M10 10 V16 M14 10 V16"></path></symbol>
@@ -70,6 +74,10 @@
   <!-- ===== Style bar ===== -->
   <div class="stylebar">
    <div class="sb-scroll">
+    <!-- 智慧匹配: auto-scale line width / text size to the loaded image's size -->
+    <div class="segmented auto-scale" id="grp-autoScale">
+      <button class="seg-cell" id="btn-autoScale" title="智慧匹配：依圖片大小自動調整線粗與文字（只影響之後新畫的標註）" aria-pressed="false">自動</button>
+    </div>
     <!-- line width -->
     <div class="sb-group" id="grp-lineWidth">
       <span class="sb-label">線粗</span>
@@ -88,6 +96,14 @@
         <div class="step-val" id="val-textSize">15</div>
         <button class="step-btn" data-step="1">+</button>
       </div>
+    </div>
+    <!-- Numbering controls future balloons; existing labels keep their mode. -->
+    <div class="sb-group" id="grp-balloonMode" style="display:none">
+      <label class="sb-label" for="balloon-mode">編號</label>
+      <select id="balloon-mode" class="sb-select" aria-label="球標編號模式" title="新球標的編號方式；放置時可輸入指定起點">
+        <option value="number">1, 2, 3…</option>
+        <option value="alpha">A, B, C…</option>
+      </select>
     </div>
     <!-- text paragraph alignment: contextual (free-text tool/selection/editor) -->
     <div class="segmented text-align" id="textAlign" style="display:none" role="group" aria-label="文字對齊">
@@ -122,6 +138,17 @@
     <div class="segmented" id="arrowHead" style="display:none">
       <button class="seg-cell active" data-arrowhead="arrow" title="實心箭頭"><svg width="20" height="12" fill="none"><path d="M3 6 H13" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round"/><path d="M18 6 L11 3.2 L11 8.8 Z" fill="#1f2430"/></svg></button>
       <button class="seg-cell" data-arrowhead="dot" title="圓點"><svg width="20" height="12" fill="none"><path d="M3 6 H13" stroke="#1f2430" stroke-width="1.8" stroke-linecap="round"/><circle cx="15.5" cy="6" r="2.6" fill="#1f2430"/></svg></button>
+    </div>
+    <!-- image rotation: crop tool only (the bar is otherwise empty there). Text
+         labels + picture icon, on the LEFT of the bar, far from the undo/redo
+         arrows on the right, so a quarter turn can't be mistaken for 復原/重做. -->
+    <div class="sb-group" id="grp-rotate" style="display:none">
+      <button class="sb-btn" id="rot-left" title="整張圖（連同標註）逆時針轉 90°"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-rot-left"></use></svg>向左轉 90°</button>
+      <button class="sb-btn" id="rot-right" title="整張圖（連同標註）順時針轉 90°"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-rot-right"></use></svg>向右轉 90°</button>
+      <!-- custom angle: slider for straightening, box for an exact value -->
+      <span class="sb-label rot-label">角度</span>
+      <input type="range" class="rot-range" id="rot-range" min="-45" max="45" step="0.5" value="0" aria-label="旋轉角度滑桿" title="拖曳調整角度（連同標註）；點兩下歸零">
+      <div class="rot-field" title="輸入角度：正數順時針、負數逆時針，0 = 原圖；↑↓ 微調 0.1°"><input type="text" inputmode="decimal" autocomplete="off" class="rot-num" id="rot-num" value="0" aria-label="旋轉角度（度）"><span aria-hidden="true">°</span></div>
     </div>
     <!-- break-line cut style: visible when the break-line shorten tool is active -->
     <div class="segmented" id="breakMode" style="display:none">
@@ -166,6 +193,7 @@
           <button class="btn-secondary copy-caret" id="copy-options-toggle" aria-label="調整複製圖片大小" aria-expanded="false" aria-controls="copy-options" aria-haspopup="dialog" title="調整複製圖片大小">▾</button>
         </div>
       </div>
+      <button class="icon-btn" id="btn-pin" type="button" title="懸浮貼圖" aria-label="懸浮貼圖" hidden disabled><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pin"></use></svg></button>
       <button class="btn-primary" id="btn-save" title="存成 PNG (Ctrl+S)"><svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><use href="#ic-save"></use></svg>存 PNG</button>
     </div>
   </div>
@@ -264,6 +292,10 @@
   <p id="copy-quality-note" class="copy-note">原圖與可編輯存檔都不會改變。</p>
   <div class="copy-actions"><button id="copy-preview" class="btn-secondary">查看效果</button><button id="copy-confirm" class="btn-primary">複製</button></div>
   <p class="copy-note copy-disclaimer">僅為圖片大小，貼到 Outlook 後可能不同。</p>
+        <div id="copy-office" class="copy-office" hidden>
+          <button id="copy-office-btn" class="btn-secondary" type="button">複製給 PPT（可編輯）</button>
+          <p class="copy-note">貼到 PowerPoint 後，箭頭、線條和文字都還可以改。</p>
+        </div>
 </section>
 <dialog id="copy-preview-dialog" class="copy-preview-dialog" aria-labelledby="copy-preview-title">
   <div class="copy-panel-heading"><strong id="copy-preview-title">複製效果</strong><button id="copy-preview-close" class="copy-close" aria-label="關閉預覽">×</button></div>

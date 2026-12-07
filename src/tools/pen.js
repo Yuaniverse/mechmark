@@ -48,6 +48,7 @@ export const type = {
   },
   handles() { return []; }, // freehand: move/delete as a whole, no vertex editing
   translate(o, dx, dy) { o.points = o.points.map((q) => ({ x: q.x + dx, y: q.y + dy })); },
+  rotate90(o, R) { o.points = o.points.map(R); },
 };
 
 let st = null;

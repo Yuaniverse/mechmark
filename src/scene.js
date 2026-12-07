@@ -28,6 +28,7 @@ export class Scene {
     // Display-only image for an uncommitted preview (e.g. background removal).
     // Never saved, exported, copied or snapshotted: those always use baseImage.
     this.previewImage = null;
+    this.balloonNumbering = null; // independent numeric/letter sequence state
     this._undo = [];
     this._redo = [];
     this._onChange = new Set();
@@ -39,9 +40,14 @@ export class Scene {
   get canUndo() { return this._undo.length > 0; }
   get canRedo() { return this._redo.length > 0; }
 
-  // Snapshot = object list (serialised) + base image (by reference) + its size,
-  // so undo/redo also restores the captured screenshot — not just annotations.
-  _snapshot() { return { objs: JSON.stringify(this.objects), image: this.baseImage, size: this.imageSize, alpha: this.imageHasAlpha }; }
+  // Snapshot includes document numbering state as well as objects and image.
+  _snapshot() {
+    return {
+      objs: JSON.stringify(this.objects), image: this.baseImage,
+      size: this.imageSize, alpha: this.imageHasAlpha,
+      balloonNumbering: JSON.stringify(this.balloonNumbering),
+    };
+  }
   _reindexObjects() {
     this._objectsById = new Map();
     for (const obj of this.objects) {
@@ -56,6 +62,7 @@ export class Scene {
     this.baseImage = snap.image;
     this.imageSize = snap.size;
     this.imageHasAlpha = !!snap.alpha;
+    this.balloonNumbering = snap.balloonNumbering ? JSON.parse(snap.balloonNumbering) : null;
     this.previewImage = null;
     this._emit();
   }
@@ -110,6 +117,7 @@ export class Scene {
     this.objects = [];
     this._objectsById.clear();
     this.previewImage = null;
+    this.balloonNumbering = null; // independent numeric/letter sequence state
     this._undo = [];
     this._redo = [];
     this._emit();
@@ -123,12 +131,27 @@ export class Scene {
     this._emit();
   }
 
+  // Swap image and objects together under one change notification, so no
+  // listener (autosave, copy size) ever sees one without the other. The caller
+  // owns the undo step (commit() first).
+  setDocument({ image, w, h, hasAlpha = false, objects }) {
+    this.objects = objects;
+    this._reindexObjects();
+    this.setImage(image, w, h, hasAlpha);
+  }
+
+  // The newest undo snapshot: an identity token for "has anything been
+  // committed or undone since?" (src/rotate.js).
+  get undoTop() { return this._undo[this._undo.length - 1] || null; }
+
   // Replace the whole object list wholesale (e.g. restoring a saved scene
   // from a re-editable PNG) and notify listeners. Deliberately does not touch
   // the undo/redo stacks — this mirrors setImage()/loadImageInto's existing
   // behaviour where loading new content isn't itself an undoable step.
-  setObjects(objects) {
+  setObjects(objects, balloonNumbering = null) {
     this.objects = objects;
+    this.balloonNumbering = balloonNumbering && typeof balloonNumbering === 'object' && !Array.isArray(balloonNumbering)
+      ? JSON.parse(JSON.stringify(balloonNumbering)) : null;
     this._reindexObjects();
     this._emit();
   }

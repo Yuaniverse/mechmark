@@ -35,7 +35,102 @@ export const RANGE = {
 };
 
 export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-function emit() { listeners.forEach((fn) => fn(current)); }
+function emit() { saveSizes(); listeners.forEach((fn) => fn(current)); }
+
+// ===== 智慧匹配 (auto-scale to image size) =====
+// When on, `base` holds the user's preferred sizes for a "normal" image (one
+// that fits a 1000×750 box at 100%) and `current` = base × factor for the
+// loaded image. Only future objects pick this up (via snapshot); existing
+// objects keep their stored style untouched.
+export const SCALED_KEYS = ['lineWidth', 'leaderLineWidth', 'balloonLineWidth', 'dimLineWidth', 'textSize', 'hlWidth'];
+const AUTO_REF_BOX = [1000, 750];
+const AUTO_FACTOR = [0.75, 4];
+// Aspect ratios (long ÷ short side) between which the viewing model blends
+// from "seen whole" to "scrolled along the long side".
+const AUTO_BLEND_RATIO = [1.5, 3];
+export const autoScale = { on: false, factor: 1, base: null };
+
+// Text size snaps to whole px; widths keep one decimal so defaults like 1.4
+// survive ×1 and switching off unchanged.
+function scaledValue(key, baseValue, factor) {
+  const [lo, hi] = RANGE[key];
+  const perUnit = key === 'textSize' ? 1 : 10;
+  return clamp(Math.round(baseValue * factor * perUnit) / perUnit, lo, hi);
+}
+function applyFactor() {
+  for (const k of SCALED_KEYS) current[k] = scaledValue(k, autoScale.base[k], autoScale.factor);
+}
+
+// ===== Remember line widths + text size across launches =====
+// Stored in localStorage (Electron keeps it in userData, so it survives a
+// reboot). With 智慧匹配 on we store the user's preference (base, x1), not the
+// image-scaled value, so the next image starts from the right sizes.
+const SIZES_KEY = 'mechmark.styleSizes';
+function saveSizes() {
+  try {
+    const out = {};
+    for (const k of SCALED_KEYS) {
+      out[k] = autoScale.on && autoScale.base ? scaledValue(k, autoScale.base[k], 1) : current[k];
+    }
+    localStorage.setItem(SIZES_KEY, JSON.stringify(out));
+  } catch { /* storage unavailable - sizes just won't persist */ }
+}
+function loadSizes() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIZES_KEY) || 'null');
+    if (!saved || typeof saved !== 'object') return;
+    for (const k of SCALED_KEYS) {
+      const v = Number(saved[k]);
+      if (Number.isFinite(v)) current[k] = clamp(v, RANGE[k][0], RANGE[k][1]);
+    }
+  } catch { /* missing or corrupt - keep defaults */ }
+}
+// Runs before main.js turns 智慧匹配 back on, so the loaded sizes become its base.
+loadSizes();
+
+export function setAutoScale(on) {
+  if (on === autoScale.on) return;
+  if (on) {
+    // Whatever the user has now counts as their sizes for a normal image; the open image's factor applies straight away.
+    autoScale.base = {};
+    for (const k of SCALED_KEYS) autoScale.base[k] = current[k];
+    autoScale.on = true;
+    applyFactor();
+  } else {
+    for (const k of SCALED_KEYS) current[k] = scaledValue(k, autoScale.base[k], 1);
+    autoScale.on = false;
+    autoScale.base = null;
+  }
+  emit();
+}
+
+// Called whenever the image size changes (load, crop, break-line, trim). The
+// factor models how much the image is shrunk when someone looks at it, so
+// strokes read the same thickness across images:
+//  - near-square images are seen whole → shrink to fit a 4:3 box (width alone
+//    made tall photos look thin);
+//  - very long/wide images (long screenshots, table strips) are scrolled along
+//    the long side → only the short side has to fit.
+// In between, the two are blended geometrically with a smoothstep so two
+// images of almost the same shape never get marks that differ by 2-3×.
+export function imageScaleFactor(w, h) {
+  if (!(w > 0) || !(h > 0)) return 1;
+  const [bw, bh] = AUTO_REF_BOX;
+  const whole = Math.max(w / bw, h / bh);
+  const scrolled = h >= w ? w / bw : h / bh;
+  const ratio = Math.max(w, h) / Math.min(w, h);
+  const [r0, r1] = AUTO_BLEND_RATIO;
+  const u = clamp((ratio - r0) / (r1 - r0), 0, 1);
+  const t = u * u * (3 - 2 * u);
+  const f = Math.exp(Math.log(whole) * (1 - t) + Math.log(scrolled) * t);
+  return clamp(f, AUTO_FACTOR[0], AUTO_FACTOR[1]);
+}
+export function applyImageScale(w, h) {
+  autoScale.factor = imageScaleFactor(w, h);
+  if (!autoScale.on) return;
+  applyFactor();
+  emit();
+}
 
 export function set(key, value) {
   if (RANGE[key]) {
@@ -43,6 +138,8 @@ export function set(key, value) {
     value = clamp(value, lo, hi);
   }
   current[key] = value;
+  // A manual change while auto-scale is on becomes the new proportional preference.
+  if (autoScale.on && SCALED_KEYS.includes(key)) autoScale.base[key] = value / autoScale.factor;
   emit();
 }
 

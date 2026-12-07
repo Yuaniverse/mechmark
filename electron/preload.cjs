@@ -8,6 +8,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('mechmarkHost', {
   isElectron: true,
   platform: process.platform,
+  pinImage(payload) {
+    return ipcRenderer.invoke('mechmark:pin-image', payload);
+  },
   // main → renderer: a captured screenshot arrives as a PNG data: URL.
   onCapture(cb) {
     ipcRenderer.on('mechmark:capture', (_e, dataUrl) => cb(dataUrl));
@@ -88,6 +91,11 @@ contextBridge.exposeInMainWorld('mechmarkHost', {
   // on the DOM paste event).
   readClipboardImage() {
     return ipcRenderer.invoke('clipboard:read-image');
+  },
+  // 複製給 PPT (main.js's 'clipboard:write-office-shapes'). bytes: Uint8Array
+  // zip built by src/ppt-export.js. Resolves { ok } / { ok:false, error }.
+  writeOfficeShapes(bytes) {
+    return ipcRenderer.invoke('clipboard:write-office-shapes', bytes);
   },
   // Recent screenshot history (electron/main.js's 'mechmark:recent-*'
   // handlers). Just like readClipboardImage() above, any PNG bytes returned

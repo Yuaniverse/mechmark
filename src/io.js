@@ -254,6 +254,7 @@ function serializeScene(scene) {
     app: 'mechmark',
     version: 1,
     objects: stripTransient(scene.objects),
+    balloonNumbering: scene.balloonNumbering,
     image,
     imageSize: scene.imageSize,
     imageHasAlpha: scene.imageHasAlpha,
@@ -412,7 +413,7 @@ async function tryRestoreScene(scene, blob) {
   }
   const applyObjects = () => {
     ensureIdCounterAbove(parsed.objects);
-    scene.setObjects(parsed.objects);
+    scene.setObjects(parsed.objects, parsed.balloonNumbering);
   };
   if (!parsed.image) {
     scene.setImage(null, 0, 0, false);

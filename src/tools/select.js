@@ -6,9 +6,47 @@
 import { bboxOf, bboxIntersects } from '../geom.js';
 import { snapTranslate, drawGuides } from '../snap.js';
 import balloon from './balloon.js';
+import { drawHandle } from '../draw.js';
 
 let drag = null;     // { kind:'move'|'handle'|'marquee', ... }
-const reset = () => { drag = null; };
+let hover = null;    // { objId, id } — handle under the pointer on a selected object
+
+// ----- Hover feedback: cursor shape + highlighted handle -----
+// Rotation cursor: a circular arrow, white halo so it reads on dark drawings.
+// data: SVG is allowed by the Electron CSP (img-src … data:).
+const ROTATE_SVG = `<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'>`
+  + `<g fill='none' stroke-linecap='round' stroke-linejoin='round'>`
+  + `<path d='M18.5 12a6.5 6.5 0 1 1-2-4.7' stroke='#fff' stroke-width='4'/>`
+  + `<path d='M17.5 3.5v4.5H13' stroke='#fff' stroke-width='4'/>`
+  + `<path d='M18.5 12a6.5 6.5 0 1 1-2-4.7' stroke='#111' stroke-width='1.8'/>`
+  + `<path d='M17.5 3.5v4.5H13' stroke='#111' stroke-width='1.8'/></g></svg>`;
+const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(ROTATE_SVG)}") 12 12, grab`;
+const CORNER_CURSOR = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' };
+
+function canvasEl() { return document.getElementById('canvas'); }
+function setCursor(v) { const c = canvasEl(); if (c && c.style.cursor !== v) c.style.cursor = v; }
+
+// Cursor for a handle: the type may supply one (e.g. rect turns its resize
+// arrows with the box); otherwise rotate / box corners / plain point handles.
+function handleCursor(env, obj, id) {
+  if (id === 'rotate') return ROTATE_CURSOR;
+  const c = env.typeFor(obj.kind)?.handleCursor?.(obj, id, env);
+  if (c) return c;
+  return CORNER_CURSOR[id] || 'crosshair';
+}
+
+// What a press here would do, as a cursor. Mirrors onPointerDown's rules:
+// handles only act directly on a selected object (or 'mid'/'label').
+function hoverState(p, env) {
+  const hit = env.hitTest(p);
+  if (!hit) return { cursor: '', hover: null };
+  if (hit.part === 'handle' && (env.selection.has(hit.obj.id) || hit.id === 'mid' || hit.id === 'label')) {
+    return { cursor: handleCursor(env, hit.obj, hit.id), hover: { objId: hit.obj.id, id: hit.id } };
+  }
+  return { cursor: '', hover: null }; // bodies: no hover cursor (user preference)
+}
+
+const reset = () => { drag = null; hover = null; setCursor(''); };
 
 // Objects tagged with the same `groupId` (e.g. a baseline run's edge + its
 // stacked dimension segments — see tools/baseline.js) act as one unit for
@@ -64,6 +102,8 @@ export const tool = {
         // `state` is per-drag scratch space handed to moveHandle (e.g. the
         // fixed corner of a box resize), fresh for every new drag.
         drag = { kind: 'handle', obj: hit.obj, id: hit.id, committed: false, sticky: { x: null, y: null }, state: {} };
+        hover = { objId: hit.obj.id, id: hit.id };
+        setCursor(handleCursor(env, hit.obj, hit.id));
         return;
       }
     }
@@ -104,7 +144,14 @@ export const tool = {
   },
 
   onPointerMove(p, env, ev) {
-    if (!drag) return false;
+    if (!drag) {
+      // Plain hover: update cursor; redraw only when the lit handle changes.
+      const h = hoverState(p, env);
+      setCursor(h.cursor);
+      const changed = (hover?.objId !== h.hover?.objId) || (hover?.id !== h.hover?.id);
+      hover = h.hover;
+      return changed;
+    }
     if (drag.kind === 'marquee') { drag.cur = { ...p }; return true; }
     if (!drag.committed) { env.scene.commit(); drag.committed = true; }
     if (drag.kind === 'handle') {
@@ -160,6 +207,10 @@ export const tool = {
       env.selection.set(ids);
     }
     reset();
+    // Re-evaluate under the pointer right away (the object may just have been
+    // selected, so its handles are live now) instead of waiting for a move.
+    const h = hoverState(p, env);
+    setCursor(h.cursor); hover = h.hover;
   },
 
   onDoubleClick(p, env) {
@@ -207,20 +258,18 @@ export const tool = {
         if (t === '' && hit.obj.kind === 'balloon') { env.requestRender(); return; }
         // Opening/closing an editor without a real change must not add history
         // or clear a pending Redo branch.
-        if (text === initial) { env.requestRender(); return; }
+        const value = hit.obj.kind === 'balloon' ? balloon.api.normalizeText(hit.obj, text) : text;
+        if (value === initial) { env.requestRender(); return; }
         env.scene.commit();
-        ed.set(text);
+        ed.set(value);
         // Manual renumbering is allowed to collide (unlike auto-number) — just
         // surface it so the mistake doesn't go unnoticed, and keep lastPlaced
         // in sync so the NEXT auto-numbered balloon continues from this one.
         if (hit.obj.kind === 'balloon') {
-          const n = balloon.api.parseNumber(text);
-          if (n !== null) {
-            balloon.api.noteCommitted(n);
-            const dup = env.scene.objects.some((o) => o.kind === 'balloon' && o.id !== hit.obj.id && balloon.api.parseNumber(o.text) === n);
-            if (dup) env.toast?.(`球標編號 ${n} 重複`, true, 3000);
-          }
+          balloon.api.noteCommitted(env.scene, hit.obj);
+          if (balloon.api.hasDuplicate(env.scene, hit.obj)) env.toast?.(`球標編號 ${hit.obj.text} 重複`, true, 3000);
         }
+        env.scene.notifyChanged();
         env.requestRender();
       },
       onCancel: () => { env.requestRender(); },
@@ -237,6 +286,12 @@ export const tool = {
       ctx.fillRect(x, y, Math.abs(cur.x - start.x), Math.abs(cur.y - start.y));
       ctx.strokeRect(x, y, Math.abs(cur.x - start.x), Math.abs(cur.y - start.y));
       ctx.restore();
+    }
+    // Hovered / dragged handle drawn filled, on top of App's plain handles.
+    if (hover && env.selection.has(hover.objId)) {
+      const o = env.scene.byId(hover.objId);
+      const h = o && env.typeFor(o.kind)?.handles?.(o, env)?.find((x) => x.id === hover.id);
+      if (h) drawHandle(ctx, env, h, { active: true });
     }
     // Magnetic-snap alignment guides (set by snapHandle/snapTranslate above).
     drawGuides(ctx, env, drag?.guides);

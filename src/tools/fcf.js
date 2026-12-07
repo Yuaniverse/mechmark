@@ -129,6 +129,20 @@ export const type = {
     o.elbow = { x: o.elbow.x + dx, y: o.elbow.y + dy };
     o.shoulderEnd = { x: o.shoulderEnd.x + dx, y: o.shoulderEnd.y + dy };
   },
+  // Frame stays upright. With a leader: like leader.js (turn tip + elbow,
+  // rebuild the horizontal shoulder). Without one: move the frame centre.
+  rotate90(o, R) {
+    if (!o.leader) {
+      const b = frameBox(o);
+      const c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 }, c2 = R(c);
+      type.translate(o, c2.x - c.x, c2.y - c.y);
+      return;
+    }
+    const len = Math.abs(o.shoulderEnd.x - o.elbow.x);
+    o.tip = R(o.tip); o.elbow = R(o.elbow);
+    const right = o.elbow.x >= o.tip.x;
+    o.shoulderEnd = { x: o.elbow.x + (right ? len : -len), y: o.elbow.y };
+  },
   toggleArrow(o) { o.leader = !o.leader; },
   // With the leader hidden, the sole handle sits at the frame's centre — right
   // where a user would double-click to edit it. Let that one fall through to

@@ -45,12 +45,13 @@ import {
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { writeFileSync, mkdirSync } from 'node:fs';
+import { noteCapture } from './usage.js';
 // [scroll-debug] main.js is the entry point and is fully evaluated (including
 // SCROLL_DEBUG/scrollDebugLog's own top-level setup) before this module is
 // ever dynamically imported (main.js's loadCaptureModule() only runs after
 // app.whenReady()) — this static import of an already-loaded module is safe,
 // not a real circular-load hazard.
-import { SCROLL_DEBUG, scrollDebugLog, scrollDebugDir } from './main.js';
+import { SCROLL_DEBUG, scrollDebugLog, scrollDebugDir, suspendFloatingImagesForCapture } from './main.js';
 // Auto-scroll wheel-event injection (base infrastructure only — see
 // wheel-inject.js's module doc for the full API/lifecycle contract). No
 // circular-import hazard: wheel-inject.js depends on nothing in this repo.
@@ -510,6 +511,7 @@ function endSession() {
     main.show();
     main.focus();
   }
+  s.restoreFloatingImages?.();
 }
 
 /**
@@ -567,6 +569,7 @@ function commitSelection(rec, rect) {
   // Deliver before teardown so the renderer is guaranteed the message.
   if (main && !main.isDestroyed()) {
     main.webContents.send('mechmark:capture', dataUrl);
+    noteCapture();
   }
   endSession();
 }
@@ -1113,6 +1116,7 @@ function installIpc() {
     const main = session.mainWindow;
     if (main && !main.isDestroyed()) {
       main.webContents.send('mechmark:capture', dataUrl);
+      noteCapture();
     }
     endSession();
   });
@@ -1386,6 +1390,7 @@ export async function startCapture(mainWindow, opts = {}) {
   if (session || captureInProgress) return;
   const requestedAt = opts && Number.isFinite(opts.hotkeyAt) ? opts.hotkeyAt : Date.now();
   captureInProgress = true;
+  let floatingHold = null;
   try {
     installIpc();
     debugFrameCount = 0; // [scroll-debug] fresh 60-frame budget per capture session
@@ -1395,7 +1400,8 @@ export async function startCapture(mainWindow, opts = {}) {
     // is still on screen it gets baked into that surface and the user ends up
     // framing (and screenshotting) their own window. See hideAndSettle() for why
     // this waits rather than just calling hide().
-    await hideAndSettle(mainWindow);
+    floatingHold = suspendFloatingImagesForCapture();
+    await Promise.all([hideAndSettle(mainWindow), ...floatingHold.windows.map(win => hideAndSettle(win))]);
 
     const t0 = Date.now(); // after the hide/settle wait, so the timing log reflects capture only
     const { displays, byDisplayId, timing } = await captureDisplays({ legacy: opts.mode === 'scroll' });
@@ -1421,7 +1427,10 @@ export async function startCapture(mainWindow, opts = {}) {
     const targets = displays.filter((d) => byDisplayId.has(d.id));
 
     ensurePool(targets.length);
-    session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal', requestedAt, timing, painted: new Set() };
+    session = { mainWindow, active: [], mode: opts && opts.mode === 'scroll' ? 'scroll' : 'normal', requestedAt, timing, painted: new Set(), restoreFloatingImages: floatingHold.release };
+    // The live overlay session now owns restoration, including long capture.
+    // startCapture returning must not reveal the pins over the frozen overlay.
+    floatingHold = null;
 
     for (let i = 0; i < targets.length; i++) {
       const d = targets[i];
@@ -1447,7 +1456,16 @@ export async function startCapture(mainWindow, opts = {}) {
       `[mechmark] capture timing: sources ${timing.sources}ms, encode ${timing.encode}ms, ` +
         `arm ${total - timing.sources - timing.encode}ms (total ${total}ms, ${session.active.length} display(s)${hotkeySegment})`,
     );
+  } catch (error) {
+    if (session) endSession();
+    else if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    throw error;
   } finally {
+    floatingHold?.release();
     captureInProgress = false;
   }
 }

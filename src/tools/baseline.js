@@ -130,9 +130,11 @@ export const type = {
     if (distToSegment(p, o.a, o.b) <= env.px(7)) return { part: 'body' };
     return null;
   },
+  snapGeometry(o) { return { points: [o.a, o.b], segs: [[o.a, o.b]] }; },
   handles(o) { return [{ id: 'a', x: o.a.x, y: o.a.y }, { id: 'b', x: o.b.x, y: o.b.y }]; },
   moveHandle(o, id, p) { o[id] = { x: p.x, y: p.y }; },
   translate(o, dx, dy) { o.a = { x: o.a.x + dx, y: o.a.y + dy }; o.b = { x: o.b.x + dx, y: o.b.y + dy }; },
+  rotate90(o, R) { o.a = R(o.a); o.b = R(o.b); },
 };
 
 // ---- creation state machine ----

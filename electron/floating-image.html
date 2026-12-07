@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MechMark 懸浮貼圖</title>
+  <link rel="stylesheet" href="./floating-image.css">
+</head>
+<body>
+  <svg width="0" height="0" class="sprite" aria-hidden="true">
+    <symbol id="fi-minus" viewBox="0 0 24 24"><path d="M5 12 H19"/></symbol>
+    <symbol id="fi-plus" viewBox="0 0 24 24"><path d="M5 12 H19 M12 5 V19"/></symbol>
+    <symbol id="fi-fit" viewBox="0 0 24 24"><path d="M8 3 H3 V8 M16 3 H21 V8 M21 16 V21 H16 M8 21 H3 V16"/></symbol>
+    <symbol id="fi-opacity" viewBox="0 0 24 24"><path d="M12 3 C9 7 5 10 5 14 A7 7 0 0 0 19 14 C19 10 15 7 12 3 Z"/><path d="M12 8 V19"/></symbol>
+    <symbol id="fi-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="1.5"/><path d="M5 16 V5 A1 1 0 0 1 6 4 H14"/></symbol>
+    <symbol id="fi-close" viewBox="0 0 24 24"><path d="M6 6 L18 18 M18 6 L6 18"/></symbol>
+  </svg>
+  <div id="viewport" title="拖曳移動 · 角落拖曳縮放 · 滾輪縮放 · Shift+滾輪捲動 · 雙擊切換適合大小／100%">
+    <div class="image-stage"><img id="image" alt="懸浮參考圖片" draggable="false"></div>
+  </div>
+  <div class="resize-handle" data-corner="nw" title="拖曳左上角縮放" aria-hidden="true"></div>
+  <div class="resize-handle" data-corner="ne" title="拖曳右上角縮放" aria-hidden="true"></div>
+  <div class="resize-handle" data-corner="sw" title="拖曳左下角縮放" aria-hidden="true"></div>
+  <div class="resize-handle" data-corner="se" title="拖曳右下角縮放" aria-hidden="true"></div>
+  <div id="controls" role="toolbar" aria-label="懸浮圖片控制列">
+    <button id="zoom-out" type="button" title="縮小" aria-label="縮小"><svg><use href="#fi-minus"/></svg></button>
+    <output id="zoom-value" aria-label="縮放比例">100%</output>
+    <button id="zoom-in" type="button" title="放大" aria-label="放大"><svg><use href="#fi-plus"/></svg></button>
+    <span class="divider"></span>
+    <button id="fit" type="button" title="適合大小／實際像素 (100%)" aria-label="切換適合大小與實際像素"><svg><use href="#fi-fit"/></svg></button>
+    <button id="opacity-toggle" type="button" title="調整透明度" aria-label="調整透明度" aria-expanded="false" aria-controls="opacity-panel"><svg><use href="#fi-opacity"/></svg></button>
+    <button id="copy" type="button" title="複製完整圖片 (Ctrl+C)" aria-label="複製完整圖片"><svg><use href="#fi-copy"/></svg></button>
+    <button id="close" type="button" title="關閉 (Esc)" aria-label="關閉懸浮圖片"><svg><use href="#fi-close"/></svg></button>
+  </div>
+  <div id="opacity-panel" hidden>
+    <div class="opacity-heading"><label for="opacity">不透明度</label><output id="opacity-value" for="opacity">100%</output></div>
+    <input id="opacity" type="range" min="20" max="100" step="1" value="100" aria-label="懸浮窗不透明度">
+  </div>
+  <div id="feedback" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="./floating-image-renderer.js"></script>
+</body>
+</html>

@@ -7,6 +7,7 @@ import {
   strokePath, drawIsoArrow, arrowBase, arrowLen, drawLabel, measureLabel, computeDimStage,
   boundsFromPoints, unionBounds, labelBounds, labelMetrics, isoArrowBounds,
 } from '../draw.js';
+import { normAngle } from '../turned-box.js';
 import * as style from '../style.js';
 
 function fit(o) { return circleFrom3Points(o.p1, o.p2, o.p3); }
@@ -122,6 +123,13 @@ export const type = {
   translate(o, dx, dy) {
     for (const k of ['p1', 'p2', 'p3']) o[k] = { x: o[k].x + dx, y: o[k].y + dy };
     if (o.labelPos) o.labelPos = { x: o.labelPos.x + dx, y: o.labelPos.y + dy };
+  },
+  rotate90(o, R, dir) { type.rotateBy(o, R, dir * Math.PI / 2); },
+  rotateBy(o, R, theta) {
+    for (const k of ['p1', 'p2', 'p3']) o[k] = R(o[k]);
+    if (o.labelPos) o.labelPos = R(o.labelPos);
+    // Kept in (-π, π]: drawLabel's keep-upright flip assumes that range.
+    if (Number.isFinite(o.angle)) o.angle = normAngle(o.angle + theta);
   },
   editText(o) { return { get: () => o.text, set: (t) => { o.text = t; }, pos: () => o._labelPos }; },
   flipArrows(o) { o.arrowsInside = !o.arrowsInside; },

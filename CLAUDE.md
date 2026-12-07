@@ -98,21 +98,87 @@ src/
   scene.js       — Document model: ordered object list + base image + undo/redo via snapshots
   registry.js    — Tool and type registry: every annotation module registers one descriptor here
   draw.js        — Shared rendering primitives: ISO arrows, extension lines, labels, degrade logic
-  style.js       — Current-style singleton (lineWidth, color, textSize, etc.) + per-object snapshot
+  style.js       — Current-style singleton (lineWidth, color, textSize, etc.) + per-object snapshot.
+                   Also owns 智慧匹配 (autoScale): when on, `autoScale.base` holds the user's
+                   sizes for an image that fits 1000×750, and every image-size change (a
+                   main.js scene.onChange watcher: load, crop, break-line, trim, undo) sets
+                   current = base × imageScaleFactor(w,h) for the SCALED_KEYS widths +
+                   textSize. The factor models how much the image is shrunk when viewed:
+                   near-square → fit a 4:3 box; long/wide (ratio ≥ 3) → only the short
+                   side fits (scrolled); smoothstep geometric blend for ratio 1.5–3;
+                   clamped 0.75–4. Manual set() while on rewrites base
+                   proportionally. Existing objects are never rescaled. Toggle persisted in
+                   localStorage `mechmark.autoScale`. The SCALED_KEYS sizes are persisted in
+                   localStorage `mechmark.styleSizes` on every emit() (base ×1 when 智慧匹配 is
+                   on, never the image-scaled value) and loaded at module init.
+                   Test: `node dev/style-persist-test.mjs`.
   geom.js        — Pure geometry utilities (sub, add, norm, perp, distToSegment, circleFrom3Points…)
   io.js          — Export: renderToCanvas → copyToClipboard / savePNG; loadImageInto scene
+  ppt-export.js  — 複製給 PPT (copy panel button, Electron only): scene → "Art::GVML ClipFormat"
+                   package so a PowerPoint paste gives editable shapes (screenshot picture +
+                   annotations, one group). line/arrow/rect/ellipse map to native shapes;
+                   every other kind runs its type.draw() against ppt-record.js, a recording
+                   2D context that turns strokes/fills/fillText into lines, freeforms and
+                   text boxes (fillRect pad + fillText inside it → one text box). A new
+                   annotation type is covered automatically as long as its draw() only uses
+                   ordinary path/fill/stroke/text calls (clip/drawImage are ignored).
+                   ppt-xml.js writes the DrawingML + OPC parts, zip.js the store-only zip.
+                   Main-process write: IPC 'clipboard:write-office-shapes'.
+                   Tests: `node dev/ppt-clip/test-node.mjs`; `python dev/ppt-clip/test-ppt-export.py`
+                   (needs npm run dev + PowerPoint; overwrites the clipboard);
+                   `electron.exe dev/ppt-clip/run-repo.mjs --user-data-dir=<temp>\mechmark-ppt-test`
+                   (run-packaged.mjs = same test against dist/win-unpacked after a build).
+  grabcut.js     — Photo refinement for 自動去背. isTexturedBorder() spots a textured photo
+                   background (carpet/fabric) from the image border; CAD screenshots (flat or
+                   gradient, part touching ≤2 sides) score low and keep matte.js's flood matte
+                   unchanged. refineMatte() runs GrabCut (GMM colour models + Boykov–Kolmogorov
+                   min-cut) seeded by the flood's reach map, with guards against eating dark
+                   pockets/cables (depth band, reach prior, notch closing, hole fill). Images over
+                   ~320k px run at reduced resolution. No model files — zero package size cost.
+                   Tests: `node dev/matte-photo-test.mjs`, `python dev/matte-photo-harness/test-photo.py`.
   trim.js        — 裁掉透明邊: one-shot auto-trim of transparent margins. Computes the
                    keep-rect (opaque pixels ∪ annotation bounds — pixels alone would be
                    undone by renderToCanvas growing back out to cover stray annotations)
                    and hands it to crop.js's exported doCrop(). Not a tool: no mode, no
                    parameters, undone by one Ctrl+Z. Driven from the 去背 panel button
                    or Shift+X; deliberately NOT surfaced on the 裁切 tool.
+  rotate.js      — 向左轉／向右轉 90°: one-shot quarter turn of the base image + every
+                   annotation, one undo step. Buttons (text-labelled) live in the style bar's
+                   #grp-rotate, shown only on the 裁切 tool, deliberately NOT beside
+                   undo/redo (both are curved arrows). Types with direction-bound geometry implement
+                   type.rotate90(o, R, dir) (R maps a point, dir +1 = clockwise); types
+                   without it are moved by their bounds centre and stay upright. Every new
+                   annotation type must either add rotate90 or be fine staying upright.
+                   Custom angle (createFreeRotation, same #grp-rotate: slider + number field):
+                   input only previews (app.docPreview, drawn INSTEAD of image + objects);
+                   release / Enter / blur / any other action settles it. Angle is always
+                   measured from the picture at the start of the run, so re-adjusting
+                   resamples once, stays ONE undo step, and 0° restores the original.
+                   Run ends when scene.baseImage or scene.undoTop is no longer ours.
+                   A type whose rotate90 uses `dir` or swaps w/h must ALSO implement
+                   type.rotateBy(o, R, theta); pure point-mapping rotate90s are reused.
+                   Opaque images get white corners, transparent ones stay transparent.
+                   Tests: `python dev/rotate-harness/test-rotate.py` and
+                   `python dev/rotate-harness/test-free-rotate.py` (need npm run dev).
+  turned-box.js  — Shared maths for boxes with an optional `angle` (rect, revcloud, ellipse):
+                   corners, hit-test space, corner resize, cursors. Only rect has a rotate
+                   handle. Test: `node dev/turned-box-test.mjs`.
 
   tools/
-    select.js    — Selection, drag, handle editing, box-select
+    select.js    — Selection, drag, handle editing, box-select. Hover feedback: sets the
+                   canvas cursor (bodies keep the default cursor on purpose — user asked
+                   for no move cursor; rotate-arrow SVG on 'rotate' handles;
+                   type.handleCursor(o,id) if the type has one, else nw/ne/se/sw resize
+                   arrows, else crosshair) and redraws the hovered/dragged handle filled.
+                   E2E: `python dev/rect-hover-e2e.py` (needs npm run dev).
     linear.js    — Linear dimension (reference implementation for all dimension tools).
                    Also owns continuous/chain mode: tool.mode = 'single' | 'chain', set from the
                    linear combo's flyout in main.js. There is no separate chain tool module.
+                   Picking a measured point (single + chain) snaps to nearby existing
+                   dimensions via snap.js dimSnap() (Alt = off; marker in tool.drawCursor).
+                   A type opts in as a target with snapGeometry(o) → {points, segs};
+                   linear and baseline have it. Tests: `node dev/dim-snap-test.mjs`,
+                   `python dev/dim-snap-e2e.py` (needs npm run dev).
     baseline.js  — Baseline/parallel dimension stack (ISO 129): click a baseline edge, then each
                    further click drops one kind:'linear' segment (foot->target) stacked outward;
                    edge + segments share a plain-string groupId (never an object reference) for
@@ -122,17 +188,25 @@ src/
     diameter.js  — Diameter annotation (3-point circle fit → Ø label)
     leader.js    — Callout leader (arrow → elbow → horizontal shoulder → text)
     arrow.js     — Simple arrow mark
-    rect.js      — Rectangle mark
+    rect.js      — Rectangle mark. Optional `o.angle` (radians) turns the box about its
+                   centre; x/y/w/h stay the unrotated box, so old rects are unchanged.
+                   Selected → round 'rotate' handle above the top edge (same gesture as
+                   text.js), Shift = 15° steps. Corner resize works in the box's own axes;
+                   edge snap is off for a turned box. Test: `node dev/rect-rotate-test.mjs`.
     ellipse.js   — Ellipse/circle mark
     text.js      — Free text
     pen.js       — Freehand pen
     highlighter.js — Highlighter (separate color/width from main style)
-    balloon.js   — Part number balloon (Phase 2 item). Auto-numbering continues from the
-                   last placed number (+1), not the smallest unused one; plain Delete keeps
-                   the gap (refilled later), Shift+Delete renumbers everything above it down.
-                   Exposes an `api` (next/parseNumber/noteCommitted/noteDeleted/
-                   renumberAfterDelete) that main.js (delete/paste) and select.js (manual
-                   renumber) call into rather than reimplementing the numbering rules.
+    balloon.js   — Part number balloon with independent numeric and uppercase-letter
+                   sequences (A…Z, AA…). The top style bar sets tool.mode for new balloons;
+                   each object stores numberingMode. Legacy numeric labels join the numeric
+                   sequence; legacy letter/part codes stay free text. Delete frees gaps;
+                   Shift+Delete closes gaps within each affected mode. Scene.balloonNumbering
+                   stores lastPlaced/freed per mode, included in undo and editable PNGs.
+                   api.next(scene, mode) returns a label string; sequenceFor/normalizeText/
+                   hasDuplicate centralise classification, formatting and duplicate checks.
+                   noteCommitted(scene, object), noteDeleted(scene, removedObjects) and
+                   renumberAfterDelete(scene, removedObjects) run under the object's commit.
 
 electron/
   main.js        — Electron main process: app:// protocol, BrowserWindow, system tray, global hotkey, settings
@@ -151,6 +225,12 @@ electron/
 
 tools/
   devserver.js   — Minimal Node http server for Phase 1 dev; not part of the Electron app
+  usage-report.js — `node tools/usage-report.js [shareDir] [outDir]`: summarises the anonymous
+                   usage log (usage-log.jsonl) into usage-by-user.csv / usage-by-day.csv (see "Usage counting")
+  usage-dashboard.js/.html — `npm run usage`: live local dashboard on http://localhost:5175 (127.0.0.1 only);
+                   re-reads the share on every /api/usage request, page auto-refreshes every 5 min.
+                   No CDN — charts are hand-drawn SVG so it works behind the corporate firewall.
+  usage-data.js  — shared log reader (dedupe per (id, day), skip malformed lines) used by both of the above
 
 dev/
   scroll-stitch-harness/ — Standalone Node test harness for scroll-stitch.js (`node dev/scroll-stitch-harness/test-scroll-stitch.js`), plus E2E probe/debug scripts used to reproduce real-world stitching failures.
@@ -216,6 +296,18 @@ Normal Windows screenshots use `electron/native-capture.js` + a persistent Windo
 
 Capture latency logs distinguish a main-process show request from renderer readiness. `overlay:painted` means the JPEG decoded and two animation frames elapsed; it is not proof of physical monitor presentation. On the two-display acceptance machine, controlled renderer acknowledgement was about 0.2–0.4s native versus 0.8–1.1s Electron. Full validation and known gaps are documented in `dev/capture-latency-harness/README.md`.
 
+## Usage counting (electron/usage.js)
+
+Anonymous, de-identified usage stats. Identity is a random UUID created on first launch (never the account or machine name — hashing the account is not anonymous because employee IDs are enumerable). Per local day it stores only `{ opened, captures }`: `opened` = main window `show` or `focus` event (a `--hidden` launch-at-login start does not count; a window left open for days counts each day it is focused), `captures` = screenshots delivered to the main window (`noteCapture()` next to both `mechmark:capture` sends in capture.js). No images, file names or screen content.
+
+**Never write a per-user file to the share.** NTFS stores the creating account as the file owner (verified: a file written from this machine shows owner `WNEWEB\<employee id>`), readable by anyone with share access — a per-user file de-anonymises its user regardless of the UUID file name. Instead every install appends to ONE pre-created file, `\\wncfile3\ji0000\Public\Mechmark\usageShare\usage-log.jsonl` (owner: the maintainer). The client opens it with `O_WRONLY | O_APPEND` and **no `O_CREAT`**: a missing file means no upload, never a client-owned file. Appending does not change the owner (verified). 30 concurrent processes × 100 appended lines produced 3000 intact lines on this share (same client machine; cross-machine concurrency relies on SMB append semantics and was not separately tested). File-server audit logs can still correlate writers — this protects against colleagues, not IT.
+
+Counting only writes `userData/usage.json`. Finished days (today excluded) not yet `sent` are appended as one JSON line each (`{id, day, opened, captures, v}`) in a single write, at most **once successfully per day** (launch / show / focus / capture / hourly tick). A failed attempt is retried no sooner than one hour later. A crash between append and local save can duplicate lines; `tools/usage-report.js` merges duplicates per (id, day) and skips malformed lines. Today's numbers appear in the report the next day the app runs. Write-access to the share is granted to group `WTQ_JI0000` only; users outside it are silently not counted.
+
+Only packaged builds count (`initUsage({ packaged: app.isPackaged })`): a dev `npm run app` shares the installed app's userData and would otherwise pollute the stats.
+
+`usage.json` `"share": ""` disables counting; any other string overrides the path. Test-only, process-local overrides: `MECHMARK_USAGE_SHARE=<dir>` (also enables counting in dev runs), `MECHMARK_USAGE_TODAY=YYYY-MM-DD`, `MECHMARK_USAGE_RETRY_MS=<n>`. Never set them globally.
+
 ## Adding a new tool
 
 1. Create `src/tools/<name>.js` exporting `{ id, hotkey, icon, label, group, tool, type }` as `default`.
@@ -228,6 +320,10 @@ The `linear.js` tool is the canonical reference; copy its structure for new dime
 ## UI 整合原則
 
 每次新增功能時，必須審慎考慮如何把功能塞進既有 UI（工具列、side rail、選單等），優先保持版面簡潔，避免為了塞入新功能而讓介面變擁擠或破壞既有排版邏輯。動手實作前先想清楚放置位置與呈現方式，而不是先做完功能再回頭硬塞進 UI。
+
+## 更新紀錄
+
+每次功能更新或修正完成後，都要在 `update-log.md` 最上面新增一筆（標題格式：`## YYYY-MM-DD — 版號或 unreleased (主題)`，內容用英文），寫清楚：改了什麼、怎麼驗證的、還有什麼沒驗證。沒有進版就寫 unreleased，不要自己改版號。純問答、沒有動到程式的不用記。
 
 ## 預設工作模式：單一模型
 

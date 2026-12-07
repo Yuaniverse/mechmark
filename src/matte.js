@@ -23,6 +23,63 @@ const MAX_SEEDS = 8;
 const BORDER_STEP = 4;
 
 /**
+ * Recognize a background that is nearly constant across each row but changes
+ * smoothly from top to bottom (common in CAD viewport screenshots). The color
+ * at the same y coordinate is a much better reference than a handful of
+ * whole-image border colors: a pale part may match the background at a
+ * different y while remaining distinct from the background beside it.
+ *
+ * Return null unless the side borders agree and the top/bottom borders fit
+ * the model. This keeps the existing seed-based matte for other images and
+ * for screenshots where the part occupies an image edge.
+ */
+export function sampleRowBackground(data, w, h) {
+  if (w < 16 || h < 16) return null;
+  const strip = Math.min(4, Math.floor(w / 8));
+  const colors = new Uint8Array(h * 3);
+  let sideMismatch = 0, roughRows = 0;
+
+  for (let y = 0; y < h; y++) {
+    const left = [0, 0, 0], right = [0, 0, 0];
+    for (let x = 0; x < strip; x++) {
+      const lo = (y * w + x) * 4;
+      const ro = (y * w + (w - 1 - x)) * 4;
+      for (let c = 0; c < 3; c++) {
+        left[c] += data[lo + c];
+        right[c] += data[ro + c];
+      }
+    }
+    const k = y * 3;
+    for (let c = 0; c < 3; c++) {
+      left[c] /= strip;
+      right[c] /= strip;
+      colors[k + c] = Math.round((left[c] + right[c]) / 2);
+    }
+    if (rgbDist(...left, ...right) > 8) sideMismatch++;
+    if (y && rgbDist(colors[k], colors[k + 1], colors[k + 2],
+      colors[k - 3], colors[k - 2], colors[k - 1]) > 5) roughRows++;
+  }
+
+  if (sideMismatch > h * 0.03 || roughRows > h * 0.03) return null;
+
+  // A left/right match alone can be misleading when the interior has a
+  // horizontal gradient. Check unobstructed stretches along both end rows.
+  const step = Math.max(1, Math.floor(w / 64));
+  let edgeSamples = 0, edgeMismatch = 0;
+  for (const y of [0, h - 1]) {
+    const k = y * 3;
+    for (let x = 0; x < w; x += step) {
+      const o = (y * w + x) * 4;
+      edgeSamples++;
+      if (rgbDist(data[o], data[o + 1], data[o + 2],
+        colors[k], colors[k + 1], colors[k + 2]) > 8) edgeMismatch++;
+    }
+  }
+  if (edgeMismatch > edgeSamples * 0.08) return null;
+  return colors;
+}
+
+/**
  * Sample RGB colors along the 4 image borders (every BORDER_STEP px) and
  * greedily cluster them into up to MAX_SEEDS representative background
  * colors (moving average per cluster). Multiple seeds let a single flood
@@ -88,9 +145,11 @@ export function sampleBorderSeeds(data, w, h) {
  * @param {number[]|Uint32Array} seedIdxs - pixel indices (y*w+x) to flood from
  * @param {number} capQ - max distance to explore (0..255). Beyond this reach
  *   stays 255 (treated as opaque foreground); this also bounds the flood's work.
+ * @param {Uint8Array|null} rowBackground - optional RGB reference per row,
+ *   from sampleRowBackground(); takes precedence over global seeds
  * @returns {Uint8Array} reach[i] = bottleneck distance from the nearest seed idx
  */
-export function computeReach(data, w, h, seeds, seedIdxs, capQ) {
+export function computeReach(data, w, h, seeds, seedIdxs, capQ, rowBackground = null) {
   const n = w * h;
   const nSeeds = seeds.length;
   const seedR = new Int32Array(nSeeds), seedG = new Int32Array(nSeeds), seedB = new Int32Array(nSeeds);
@@ -102,10 +161,17 @@ export function computeReach(data, w, h, seeds, seedIdxs, capQ) {
     if (cached !== -1) return cached;
     const o = i * 4;
     const r = data[o], g = data[o + 1], b = data[o + 2];
-    let best = Infinity;
-    for (let k = 0; k < nSeeds; k++) {
-      const d = rgbDist(r, g, b, seedR[k], seedG[k], seedB[k]);
-      if (d < best) best = d;
+    let best;
+    if (rowBackground) {
+      const row = ((i / w) | 0) * 3;
+      best = rgbDist(r, g, b,
+        rowBackground[row], rowBackground[row + 1], rowBackground[row + 2]);
+    } else {
+      best = Infinity;
+      for (let k = 0; k < nSeeds; k++) {
+        const d = rgbDist(r, g, b, seedR[k], seedG[k], seedB[k]);
+        if (d < best) best = d;
+      }
     }
     const q = Math.min(255, Math.round(best));
     costCache[i] = q;
@@ -164,13 +230,15 @@ export function computeReach(data, w, h, seeds, seedIdxs, capQ) {
  * @param {Uint8Array} reach - from computeReach
  * @param {number} tol - tolerance (0..255-ish range)
  * @param {number[][]} seeds - reference colors used to defringe edge pixels
+ * @param {Uint8Array|null} rowBackground - optional RGB reference per row
  */
-export function applyMatte(srcData, outData, reach, tol, seeds) {
+export function applyMatte(srcData, outData, reach, tol, seeds, rowBackground = null) {
   const tolLo = 0.65 * tol;
   const tolHi = Math.min(255, 1.35 * tol);
   const span = tolHi - tolLo;
   const nSeeds = seeds.length;
   const n = reach.length;
+  const rowWidth = rowBackground ? n / (rowBackground.length / 3) : 0;
 
   for (let p = 0; p < n; p++) {
     const o = p * 4;
@@ -188,7 +256,7 @@ export function applyMatte(srcData, outData, reach, tol, seeds) {
     const srcA = srcData[o + 3];
     const outA = Math.min(srcA, rampA);
 
-    if (outA === 0 || outA === 255 || nSeeds === 0) {
+    if (outA === 0 || outA === 255 || (!rowBackground && nSeeds === 0)) {
       outData[o] = srcData[o];
       outData[o + 1] = srcData[o + 1];
       outData[o + 2] = srcData[o + 2];
@@ -200,12 +268,22 @@ export function applyMatte(srcData, outData, reach, tol, seeds) {
     // foreground and background color; undo that blend so copy/paste
     // targets don't show a gray halo.
     const cr = srcData[o], cg = srcData[o + 1], cb = srcData[o + 2];
-    let bestK = 0, bestD = Infinity;
-    for (let k = 0; k < nSeeds; k++) {
-      const d = rgbDist(cr, cg, cb, seeds[k][0], seeds[k][1], seeds[k][2]);
-      if (d < bestD) { bestD = d; bestK = k; }
+    let br, bg, bb;
+    if (rowBackground) {
+      const row = ((p / rowWidth) | 0) * 3;
+      br = rowBackground[row];
+      bg = rowBackground[row + 1];
+      bb = rowBackground[row + 2];
+    } else {
+      let bestK = 0, bestD = Infinity;
+      for (let k = 0; k < nSeeds; k++) {
+        const d = rgbDist(cr, cg, cb, seeds[k][0], seeds[k][1], seeds[k][2]);
+        if (d < bestD) { bestD = d; bestK = k; }
+      }
+      br = seeds[bestK][0];
+      bg = seeds[bestK][1];
+      bb = seeds[bestK][2];
     }
-    const br = seeds[bestK][0], bg = seeds[bestK][1], bb = seeds[bestK][2];
 
     const a = outA / 255;
     const inv = 1 - a;

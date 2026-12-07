@@ -1,31 +1,35 @@
 // ===== Rectangle mark (PRD §9 FR-MARK-2) =====
 // Drag a bounding box. Solid/dashed via style.dashFor. Outline only.
+//
+// Free rotation: an optional `o.angle` (radians, clockwise on screen) turns the
+// box about its centre. x/y/w/h stay the UNROTATED box (signed w/h, as before),
+// so objects without `angle` — every rect saved before this feature — draw and
+// edit exactly as they always did. When selected, a round handle sits above the
+// top edge (same look and gesture as text.js); drag it to turn, Shift = 15° steps.
 
 import { dist, distToSegment } from '../geom.js';
 import { snapPoint, drawGuides } from '../snap.js';
+import { center, toWorld, toLocal, corners, cornerBounds, applyTurn, dragCorner, cornerCursor, addAngle } from '../turned-box.js';
 import * as style from '../style.js';
+
+const ROT_OFF = 24;              // rotation handle distance above the top edge (screen px)
+const SNAP_STEP = 15 * Math.PI / 180;
 
 // Normalized {x,y,w,h} with positive w/h.
 function norm(o) {
   return { x: Math.min(o.x, o.x + o.w), y: Math.min(o.y, o.y + o.h), w: Math.abs(o.w), h: Math.abs(o.h) };
 }
-function corners(o) {
-  const n = norm(o);
-  return [
-    { id: 'nw', x: n.x, y: n.y },
-    { id: 'ne', x: n.x + n.w, y: n.y },
-    { id: 'se', x: n.x + n.w, y: n.y + n.h },
-    { id: 'sw', x: n.x, y: n.y + n.h },
-  ];
-}
 function edges(o) {
   const c = corners(o);
   return [[c[0], c[1]], [c[1], c[2]], [c[2], c[3]], [c[3], c[0]]];
 }
+function topMid(o) { return toWorld(o, 0, -Math.abs(o.h) / 2); }
+function rotHandlePos(o, env) { return toWorld(o, 0, -Math.abs(o.h) / 2 - env.px(ROT_OFF)); }
 
 function render(ctx, o) {
   const n = norm(o), lw = o.style.lineWidth;
   ctx.save();
+  applyTurn(ctx, o);
   const fill = style.fillStyleFor(o.style.fillColor, o.style.fillAlpha);
   if (fill) { ctx.fillStyle = fill; ctx.fillRect(n.x, n.y, n.w, n.h); }
   ctx.strokeStyle = o.style.color;
@@ -37,36 +41,82 @@ function render(ctx, o) {
 }
 
 export const type = {
-  draw(ctx, o) { render(ctx, o); },
-  bounds(o) { const n = norm(o); return { minX: n.x, minY: n.y, maxX: n.x + n.w, maxY: n.y + n.h }; },
+  draw(ctx, o, env) {
+    render(ctx, o);
+    // Stem from the top edge to the rotation handle (handles themselves are
+    // drawn by App for selected objects).
+    if (env?.isSelected?.(o.id)) {
+      const a = topMid(o), b = rotHandlePos(o, env);
+      ctx.save();
+      ctx.strokeStyle = env.accent; ctx.lineWidth = env.px(1);
+      ctx.globalAlpha = 0.6; ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.restore();
+    }
+  },
+  bounds(o) {
+    if (!o.angle) { const n = norm(o); return { minX: n.x, minY: n.y, maxX: n.x + n.w, maxY: n.y + n.h }; }
+    return cornerBounds(o);
+  },
   hitTest(o, p, env) {
+    // Rotation handle only once selected, so a first click never turns the box.
+    if (env.isSelected?.(o.id) && dist(rotHandlePos(o, env), p) <= env.px(10)) return { part: 'handle', id: 'rotate' };
     for (const h of corners(o)) if (dist(h, p) <= env.px(7)) return { part: 'handle', id: h.id };
     for (const [a, b] of edges(o)) if (distToSegment(p, a, b) <= env.px(7)) return { part: 'body' };
-    const n = norm(o);
-    if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return { part: 'body' };
+    const l = toLocal(o, p);
+    if (Math.abs(l.x) <= Math.abs(o.w) / 2 && Math.abs(l.y) <= Math.abs(o.h) / 2) return { part: 'body' };
     return null;
   },
-  handles(o) { return corners(o); },
-  // The fixed corner is picked once per drag (kept in select.js's per-drag
-  // `drag` state), so dragging past the opposite corner flips the box instead
-  // of letting the "fixed" corner drift with the pointer.
+  handles(o, env) {
+    const hs = corners(o);
+    if (env) hs.push({ id: 'rotate', kind: 'rotate', ...rotHandlePos(o, env) });
+    return hs;
+  },
+  // Corner hover cursor; 'rotate' is handled by select.js itself.
+  handleCursor: cornerCursor,
+  // Corner resize keeps the opposite corner fixed and measures along the box's
+  // own axes (turned-box.js); at angle 0 this gives exactly the old x/y/w/h.
   moveHandle(o, id, p, env, drag) {
-    let fixed = drag?.fixed;
-    if (!fixed) {
-      const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
-      const c = corners(o).find((h) => h.id === opp);
-      fixed = { x: c.x, y: c.y };
-      if (drag) drag.fixed = fixed;
+    if (id === 'rotate') {
+      const c = center(o);
+      let a = Math.atan2(p.x - c.x, -(p.y - c.y));
+      if (env?.shiftDown) a = Math.round(a / SNAP_STEP) * SNAP_STEP;
+      if (Math.abs(a) < 1e-9) a = 0;
+      if (a) o.angle = a; else delete o.angle;
+      return;
     }
-    o.x = fixed.x; o.y = fixed.y; o.w = p.x - fixed.x; o.h = p.y - fixed.y;
+    const { w, h, cx, cy } = dragCorner(o, id, p, drag);
+    o.w = w; o.h = h; o.x = cx - w / 2; o.y = cy - h / 2;
   },
   // Magnetic edge snap while resizing a corner (called by select.js
   // before moveHandle, unless Alt is held) — same convention as linear.js.
   // `sticky` is the caller's hysteresis state (capture/release), round-tripped
   // through select.js's drag object; snapPoint already returns the updated
-  // sticky, so just forward it.
-  snapHandle(o, id, p, env, sticky) { return snapPoint(p, env, { excludeId: o.id, sticky }); },
+  // sticky, so just forward it. Edge snap is axis-aligned, so it is skipped for
+  // the rotation handle and for a turned box.
+  snapHandle(o, id, p, env, sticky) {
+    if (id === 'rotate' || o.angle) return { p };
+    return snapPoint(p, env, { excludeId: o.id, sticky });
+  },
   translate(o, dx, dy) { o.x += dx; o.y += dy; },
+  // Start from the turned (x+w, y) corner so the signed w/h keep the same
+  // winding (w*h sign) as before — see src/rotate.js.
+  rotate90(o, R, dir) {
+    // Turned clockwise the (x+w, y) corner becomes the new start, counter-
+    // clockwise the (x, y+h) one; either way w' = -h, h' = -w. Right-then-left
+    // therefore restores the exact original numbers. A free `angle` stays as
+    // it is: swapping w/h already turns the unrotated box 90° about its
+    // (mapped) centre, and 2D rotations about the same centre commute.
+    const s = R(dir > 0 ? { x: o.x + o.w, y: o.y } : { x: o.x, y: o.y + o.h });
+    const w = o.w, h = o.h;
+    o.x = s.x; o.y = s.y; o.w = -h; o.h = -w;
+  },
+  // Any-angle image turn (src/rotate.js): centre follows, the box turns along.
+  rotateBy(o, R, theta) {
+    const c = R(center(o));
+    o.x = c.x - o.w / 2; o.y = c.y - o.h / 2;
+    addAngle(o, theta);
+  },
 };
 
 let st = null;

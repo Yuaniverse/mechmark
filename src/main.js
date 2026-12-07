@@ -3,13 +3,14 @@ import { register, toolList, tools, descriptorForKind } from './registry.js';
 import { Scene } from './scene.js';
 import { App } from './app.js';
 import * as style from './style.js';
-import { savePNG, loadImageInto } from './io.js';
+import { savePNG, loadImageInto, sceneToClipboardImage } from './io.js';
 import { initCopyPanel } from './copy-panel.js';
 import { initFcfEditor } from './fcf-editor.js';
 import { createSnipFilenameGenerator } from './filename.js';
 import { initRecent } from './recent.js';
 import { initFilmstrip } from './filmstrip.js';
 import { autoTrim, computeTrimRect, drawTrimOverlay } from './trim.js';
+import { rotateImage, createFreeRotation } from './rotate.js';
 import { loadOpenFilePayload } from './open-file.js';
 
 // --- register tool modules ---
@@ -348,6 +349,9 @@ function updateSelectedLineWidths(nextValue) {
 const BAR_GROUPS = {
   'grp-lineWidth': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'fcf', 'datum', 'leader', 'line', 'arrow', 'rect', 'revcloud', 'ellipse', 'pen', 'highlighter', 'balloon', 'breakline']),
   'grp-textSize': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'leader', 'text', 'balloon', 'datum', 'fcf', 'ocrtext']),
+  'grp-balloonMode': new Set(['balloon']),
+  'grp-rotate': new Set(['crop']),
+  'grp-autoScale': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'fcf', 'datum', 'leader', 'line', 'arrow', 'rect', 'revcloud', 'ellipse', 'pen', 'highlighter', 'balloon', 'breakline', 'text', 'ocrtext']),
   'swatches': new Set(['select', 'linear', 'baseline', 'angle', 'radius', 'diameter', 'fcf', 'datum', 'leader', 'line', 'arrow', 'rect', 'revcloud', 'ellipse', 'pen', 'highlighter', 'balloon', 'breakline', 'text', 'ocrtext']),
   'lineStyle': new Set(['select', 'line', 'arrow', 'rect', 'ellipse', 'pen', 'revcloud', 'baseline']),
   'fills': new Set(['select', 'rect', 'ellipse', 'revcloud']),
@@ -401,6 +405,8 @@ function reflectBarDividers() {
 
 function reflectStyleBar(sel) {
   reflectBarGroups();
+  document.getElementById('balloon-mode').value = tools.get('balloon')?.tool.mode || 'number';
+  reflectAutoScale();
   const s = sel ? sel.style : style.current;
   document.getElementById('val-lineWidth').textContent = contextWidthValue(sel);
   document.getElementById('val-textSize').textContent = (sel ? s.textSize : style.current.textSize);
@@ -477,6 +483,36 @@ function applyStyle(key, value) {
   reflectStyleBar([...sel].map((id) => scene.byId(id))[0]);
 }
 
+// ===== 智慧匹配 toggle =====
+// Remembered across launches; the factor itself is recomputed on every image load.
+const autoScaleBtn = document.getElementById('btn-autoScale');
+function reflectAutoScale() {
+  const { on, factor } = style.autoScale;
+  autoScaleBtn.classList.toggle('active', on);
+  autoScaleBtn.setAttribute('aria-pressed', String(on));
+  autoScaleBtn.textContent = on ? `自動 ×${(Math.round(factor * 100) / 100).toString()}` : '自動';
+}
+try { if (localStorage.getItem('mechmark.autoScale') === '1') style.setAutoScale(true); } catch { /* storage unavailable */ }
+// Re-derive the factor whenever the image size changes — not just on load, so
+// crop / break-line / trim / undo of those also rescale future marks. Existing
+// objects are untouched; the style bar refreshes via style.onChange.
+let autoScaleSize = '';
+scene.onChange(() => {
+  const s = scene.imageSize;
+  const key = s ? `${s.w}x${s.h}` : '';
+  if (key === autoScaleSize) return;
+  autoScaleSize = key;
+  if (s) style.applyImageScale(s.w, s.h);
+  reflectAutoScale();
+});
+autoScaleBtn.addEventListener('click', () => {
+  const on = !style.autoScale.on;
+  style.setAutoScale(on);
+  try { localStorage.setItem('mechmark.autoScale', on ? '1' : '0'); } catch { /* storage unavailable */ }
+  toast(on ? '智慧匹配：開（新圖會依寬度自動調整線粗／文字）' : '智慧匹配：關');
+  reflectStyleBar(selectedObj());
+});
+
 document.querySelectorAll('.stepper').forEach((st) => {
   const key = st.dataset.stepper;
   const valEl = st.querySelector('.step-val');
@@ -499,6 +535,22 @@ document.querySelectorAll('.stepper').forEach((st) => {
   valEl.addEventListener('click', () => beginStepperEdit(key, valEl));
 });
 const selectedObj = () => [...app.selection].map((id) => scene.byId(id))[0] || null;
+
+// A creation setting, not a style mutation: selected balloons keep their mode.
+const balloonModeSelect = document.getElementById('balloon-mode');
+balloonModeSelect.addEventListener('mousedown', (e) => {
+  if (activeEditor || fcfEditor.isOpen()) e.preventDefault();
+});
+balloonModeSelect.addEventListener('keydown', (e) => e.stopPropagation());
+balloonModeSelect.addEventListener('change', () => {
+  const balloonTool = tools.get('balloon')?.tool;
+  if (balloonTool && !activeEditor && !fcfEditor.isOpen()) {
+    balloonTool.mode = balloonModeSelect.value;
+    app.requestRender();
+  }
+  reflectStyleBar(selectedObj());
+  balloonModeSelect.blur();
+});
 
 // Apply a stepper's numeric value directly (typed input), using the exact same
 // semantics as clicking a +/- button once — just setting an explicit value
@@ -688,6 +740,99 @@ if (trimBtn) {
   });
   trimBtn.addEventListener('mouseleave', clearTrimPreview);
 }
+// ===== Rotate image 90° (top style bar, crop tool only) =====
+// Text-labelled, and on the left of the style bar rather than beside undo/redo, so
+// a quarter-turn is never mistaken for 復原/重做. The toast says what happened
+// and how to take it back.
+function runRotate(dir) {
+  if (bgApi?.isPreviewOpen()) { toast('請先「套用」或「取消」去背預覽', true); return; }
+  if (!rotateImage(app.env, dir)) { toast('沒有圖片可以旋轉', true); return; }
+  toast(`已${dir > 0 ? '向右' : '向左'}旋轉 90°（Ctrl+Z 可轉回）`);
+}
+const rotLeftBtn = document.getElementById('rot-left');
+const rotRightBtn = document.getElementById('rot-right');
+rotLeftBtn?.addEventListener('click', () => runRotate(-1));
+rotRightBtn?.addEventListener('click', () => runRotate(1));
+function syncRotateButtons() {
+  const off = !scene.baseImage;
+  if (rotLeftBtn) rotLeftBtn.disabled = off;
+  if (rotRightBtn) rotRightBtn.disabled = off;
+  rotRange.disabled = off;
+  rotNum.disabled = off;
+}
+
+// Custom angle, next to the 90° buttons. Moving the slider / typing only
+// previews; letting go, Enter, leaving the field or doing anything else makes it
+// real, so there are no 套用／取消 buttons and copy/save can never miss it.
+const freeRotation = createFreeRotation(app);
+const rotRange = document.getElementById('rot-range');
+const rotNum = document.getElementById('rot-num');
+function reflectRotation() {
+  const deg = freeRotation.angle();
+  rotRange.value = String(deg);
+  // Not while the user is typing in it: "-" or "1." would be wiped out.
+  if (!(freeRotation.isPreviewing() && document.activeElement === rotNum)) rotNum.value = String(deg);
+}
+function settleRotation() {
+  const r = freeRotation.settle();
+  reflectRotation();
+  if (!r || r.unchanged) return;
+  if (!r.ok) toast('這個角度轉出來的圖太大，無法旋轉', true);
+  else if (r.deg === 0) toast('已轉回原本角度');
+  else toast(`已旋轉 ${r.deg}°（Ctrl+Z 可轉回）`);
+}
+function previewRotation(deg) {
+  if (!scene.baseImage) return;
+  if (!Number.isFinite(deg)) { freeRotation.cancel(); return; } // field emptied, or just "-" so far
+  if (bgApi?.isPreviewOpen()) { reflectRotation(); toast('請先「套用」或「取消」去背預覽', true); return; }
+  freeRotation.preview(deg);
+  reflectRotation();
+}
+rotRange.addEventListener('input', () => previewRotation(rotRange.valueAsNumber));
+rotRange.addEventListener('dblclick', () => { previewRotation(0); settleRotation(); });
+// NFKC: digits typed through a Chinese IME may come in full-width.
+const typedAngle = () => {
+  const t = rotNum.value.normalize('NFKC').replace(/[−–]/g, '-').replace('°', '').trim();
+  return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : NaN;
+};
+rotNum.addEventListener('input', () => previewRotation(typedAngle()));
+for (const el of [rotRange, rotNum]) {
+  el.addEventListener('change', settleRotation);
+  el.addEventListener('blur', settleRotation);
+}
+// Dragging away and back to the start fires no 'change'.
+for (const type of ['pointerup', 'pointercancel']) rotRange.addEventListener(type, () => setTimeout(settleRotation, 0));
+rotNum.addEventListener('focus', () => rotNum.select());
+// Deferred: Chromium collapses an existing selection only after the click event.
+rotNum.addEventListener('click', () => setTimeout(() => { if (!freeRotation.isPreviewing()) rotNum.select(); }, 0));
+rotNum.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); settleRotation(); rotNum.select(); }
+  else if (e.key === 'Escape') { freeRotation.cancel(); reflectRotation(); rotNum.blur(); }
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    previewRotation(freeRotation.angle() + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 1 : 0.1));
+    settleRotation();
+  }
+  // Typing must not reach the tool hotkeys; Ctrl+Z/Y/S still mean the document.
+  const ctrlDoc = (e.ctrlKey || e.metaKey) && ['z', 'y', 's'].includes(e.key.toLowerCase());
+  if (!ctrlDoc) e.stopPropagation();
+});
+// Arrow keys move the focused slider, not a selected annotation.
+rotRange.addEventListener('keydown', (e) => { if (ARROW_KEYS.has(e.key)) e.stopPropagation(); });
+// Any other action first makes the previewed angle real (Ctrl+Z drops it).
+window.addEventListener('pointerdown', (e) => {
+  if (e.target !== rotRange && e.target !== rotNum && freeRotation.isPreviewing()) settleRotation();
+}, true);
+window.addEventListener('keydown', (e) => {
+  if (!freeRotation.isPreviewing() || !(e.ctrlKey || e.metaKey) || MODIFIER_KEYS.has(e.key)) return;
+  if (e.key.toLowerCase() !== 'z') { settleRotation(); return; }
+  e.preventDefault(); e.stopPropagation();
+  freeRotation.cancel();
+  reflectRotation();
+}, true);
+scene.onChange(() => { freeRotation.documentChanged(); reflectRotation(); });
+scene.onChange(syncRotateButtons);
+syncRotateButtons();
 document.getElementById('btn-clear').addEventListener('click', () => {
   if (!scene.objects.length) return;
   const n = scene.objects.length;
@@ -703,7 +848,7 @@ document.getElementById('btn-clear').addEventListener('click', () => {
 function resetToBlankDocument() {
   copyPanel.reset();
   scene.setImage(null, 0, 0);
-  balloonApi?.reset();
+  balloonApi?.reset(scene);
   app.selection.clear();
   app.view = { zoom: 1, panX: 0, panY: 0 };
   app.ui.setZoom(100);
@@ -777,6 +922,30 @@ document.getElementById('btn-save').addEventListener('click', async () => {
   try { await savePNG(scene, currentFilename()); toast('已儲存 PNG'); }
   catch { toast('儲存失敗', true); }
 });
+// A floating image is a full-resolution snapshot, independent of the current
+// copy-size setting, subsequent scene edits, and history retention pinning.
+const btnPin = document.getElementById('btn-pin');
+if (btnPin && window.mechmarkHost?.pinImage) {
+  let pinBusy = false;
+  const syncPin = () => { btnPin.disabled = pinBusy || (!scene.baseImage && !scene.objects.length); };
+  btnPin.hidden = false;
+  scene.onChange(syncPin);
+  syncPin();
+  btnPin.addEventListener('click', async () => {
+    if (pinBusy || blockedByBgPreview()) return;
+    if (activeEditor || fcfEditor.isOpen()) { toast('請先完成文字編輯', true); return; }
+    pinBusy = true;
+    syncPin();
+    try {
+      const name = currentFilename();
+      const { blob } = await sceneToClipboardImage(scene);
+      const result = await window.mechmarkHost.pinImage({ png: new Uint8Array(await blob.arrayBuffer()), name });
+      if (!result?.ok) throw new Error(result?.error || '懸浮貼圖失敗');
+      toast(result.hidden ? '已建立懸浮圖，可從系統匣顯示' : '已懸浮貼圖');
+    } catch (error) { toast(error.message || '懸浮貼圖失敗', true); }
+    finally { pinBusy = false; syncPin(); }
+  });
+}
 // 截圖按鈕（Electron 專屬）：隱藏主視窗 → 觸發框選截圖（與全域快捷鍵同一條流程）。
 // 主程序 startCapture() 會 hide() 主視窗、截圖完成後自動 restore/show 回來。
 const btnCapture = document.getElementById('btn-capture');
@@ -805,7 +974,7 @@ function toast(msg, bad, duration = 1600) {
 const DEFAULT_HINT = '按住 Shift：暫時切換正交鎖定（開↔關）';
 const TOOL_HINTS = {
   select: '點擊選取、拖曳移動；Delete 刪除、Shift+Delete 刪除並遞補球標編號、Ctrl+D 複製',
-  crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消',
+  crop: '拖曳框選裁切範圍，Enter 確認、Esc 取消；上方工具列可把整張圖轉 90° 或任意角度',
   breakline: '拖曳掃過要移除的帶狀區域（上方可切換鋸齒/波浪，Tab 切換水平/垂直）→ 放開即折斷縮短；Esc 取消，Ctrl+Z 復原',
   bgremove: '按「自動去背」預覽整張去背，滑桿調容差；點擊圖上區域可局部去背（魔術棒）。Enter 套用、Esc 取消；「裁掉透明邊」可切掉周圍透明空白',
   ocrtext: '拖曳選取辨識出的文字（雙擊選整行）→ Ctrl+C 複製純文字；Esc 清除選取',
@@ -824,7 +993,7 @@ const TOOL_HINTS = {
   text: '點擊輸入自動寬度文字；水平拖曳先建立固定寬度文字方塊',
   pen: '按住拖曳自由繪製',
   highlighter: '按住拖曳繪製螢光筆線條',
-  balloon: '點擊放置球標、拖曳＝帶指引箭頭 → 輸入編號',
+  balloon: '點擊放置球標、拖曳＝帶指引箭頭；上方切換數字／字母 → 輸入編號',
 };
 function updateStatusHint(toolId) {
   document.getElementById('status-hint').textContent = TOOL_HINTS[toolId] || DEFAULT_HINT;
@@ -880,7 +1049,10 @@ function renderHelpPanel() {
     helpRow('微調選取物件 1px／Shift+方向鍵 10px', '方向鍵'),
     helpRow('切換標註箭頭單／雙向', 'E'),
     helpRow('裁掉周圍多餘的透明空白', 'Shift+X'),
+    helpRow('旋轉圖片 90° 或任意角度（連同標註）', '裁切工具 → 上方工具列'),
+    helpRow('智慧匹配：新圖依大小自動縮放線粗／文字（約 1000×750 = ×1）', '樣式列「自動」'),
     helpRow('線性標尺／折斷縮短：切換水平/垂直方向；基準標尺：翻轉堆疊側', 'Tab'),
+    helpRow('線性標尺：選點時不要自動鎖到其他尺寸線', '按住 Alt'),
     helpRow('取消目前操作 / 關閉本面板', 'Esc'),
   ].join('');
 
@@ -1066,17 +1238,15 @@ function pasteClipboard() {
       o.groupId = groupMap.get(o.groupId);
     }
     app.env.typeFor(o.kind)?.translate?.(o, off, off);
-    // A pasted/duplicated balloon must NOT keep its original number (that's an
-    // instant duplicate) — give it a fresh one, and note it committed right
-    // away so a second balloon in the same paste continues from it. Balloons
-    // with a non-numeric label (a part code) sit outside the numbering scheme
-    // and are copied verbatim.
-    if (o.kind === 'balloon' && balloonApi && balloonApi.parseNumber(o.text) !== null) {
-      const n = balloonApi.next(scene);
-      o.text = String(n);
-      balloonApi.noteCommitted(n);
+    // Copy in the SOURCE balloon's sequence, regardless of the active mode.
+    // Legacy letter labels and custom part codes remain free text.
+    const balloonSequence = balloonApi?.sequenceFor(o);
+    if (balloonSequence) {
+      o.numberingMode = balloonSequence.mode;
+      o.text = balloonApi.next(scene, balloonSequence.mode);
     }
     ids.push(scene.add(o).id);
+    if (balloonSequence) balloonApi.noteCommitted(scene, o);
   }
   app.setTool('select');
   app.env.selection.set(ids);
@@ -1163,13 +1333,9 @@ document.addEventListener('keydown', (e) => {
     // down by one. Both run inside deleteSelection()'s single undo snapshot.
     app.deleteSelection((deletedObjects) => {
       if (!balloonApi) return;
-      const nums = deletedObjects
-        .filter((o) => o.kind === 'balloon')
-        .map((o) => balloonApi.parseNumber(o.text))
-        .filter((n) => n !== null);
-      if (!nums.length) return;
-      if (e.shiftKey) { balloonApi.renumberAfterDelete(scene, nums); toast('已遞補重編球標'); }
-      else balloonApi.noteDeleted(nums);
+      if (!deletedObjects.some((o) => balloonApi.sequenceFor(o))) return;
+      if (e.shiftKey) { balloonApi.renumberAfterDelete(scene, deletedObjects); toast('已遞補重編球標'); }
+      else balloonApi.noteDeleted(scene, deletedObjects);
     });
     return;
   }
@@ -1313,7 +1479,6 @@ wrap.addEventListener('drop', async (e) => {
 // fresh snip_* filename or mistaking a restore for a brand-new capture.
 function afterImage(opts = {}) {
   copyPanel.reset();
-  balloonApi?.reset();
   dropHint.classList.add('hidden');
   if (opts.name) { activeFilename = opts.name; filenameDisplay.textContent = activeFilename; }
   else assignNextSnipFilename();
@@ -1360,7 +1525,7 @@ function adoptStagedScene(staged) {
     staged.imageSize?.h || 0,
     staged.imageHasAlpha,
   );
-  scene.setObjects(staged.objects);
+  scene.setObjects(staged.objects, staged.balloonNumbering);
   app.requestRender();
 }
 

@@ -81,6 +81,7 @@ export const type = {
     o.anchor = { x: o.anchor.x + dx, y: o.anchor.y + dy };
     o.box = { x: o.box.x + dx, y: o.box.y + dy };
   },
+  rotate90(o, R) { o.anchor = R(o.anchor); o.box = R(o.box); }, // letter box stays upright
   editText(o) {
     return {
       get: () => String(o.letter || ''),

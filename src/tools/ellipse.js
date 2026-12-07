@@ -3,16 +3,22 @@
 // define the box; center = box center, (rx, ry) = half extents. Holding Shift
 // during the drag forces a true circle (rx === ry, using the larger extent).
 // Honors solid/dashed via style.dashFor. No fill — outline only.
+// Optional `o.angle` (radians) turns it about its centre; only set by turning the
+// whole image to a custom angle, so objects without it are unchanged.
 
 import { dist } from '../geom.js';
 import { strokePath } from '../draw.js';
+import { toLocal, corners as boxCorners, dragCorner, cornerCursor, addAngle } from '../turned-box.js';
 import * as style from '../style.js';
+
+// The bounding box in turned-box.js terms.
+const box = (o) => ({ x: o.cx - o.rx, y: o.cy - o.ry, w: o.rx * 2, h: o.ry * 2, angle: o.angle });
 
 // Closest point on an axis-aligned ellipse outline (approx, by sampling) is
 // overkill; we use the standard implicit-distance estimate which is accurate
 // enough for hit-testing within a screen-px tolerance.
 function distToEllipseOutline(o, p) {
-  const dx = p.x - o.cx, dy = p.y - o.cy;
+  const { x: dx, y: dy } = toLocal(box(o), p);
   const rx = Math.max(1e-6, Math.abs(o.rx)), ry = Math.max(1e-6, Math.abs(o.ry));
   // Gradient-corrected algebraic distance: |F| / |∇F|, F = (dx/rx)^2+(dy/ry)^2-1.
   const F = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) - 1;
@@ -21,14 +27,7 @@ function distToEllipseOutline(o, p) {
   return Math.abs(F) / g;
 }
 
-function corners(o) {
-  return [
-    { id: 'nw', x: o.cx - o.rx, y: o.cy - o.ry },
-    { id: 'ne', x: o.cx + o.rx, y: o.cy - o.ry },
-    { id: 'se', x: o.cx + o.rx, y: o.cy + o.ry },
-    { id: 'sw', x: o.cx - o.rx, y: o.cy + o.ry },
-  ];
-}
+const corners = (o) => boxCorners(box(o));
 
 function strokeEllipse(ctx, o, env) {
   const col = o.style.color, lw = o.style.lineWidth;
@@ -41,7 +40,7 @@ function strokeEllipse(ctx, o, env) {
   ctx.lineJoin = 'round';
   ctx.setLineDash(dash || []);
   ctx.beginPath();
-  ctx.ellipse(o.cx, o.cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.ellipse(o.cx, o.cy, rx, ry, o.angle || 0, 0, Math.PI * 2);
   const fill = style.fillStyleFor(o.style.fillColor, o.style.fillAlpha);
   if (fill) { ctx.fillStyle = fill; ctx.fill(); }
   ctx.stroke();
@@ -53,7 +52,9 @@ export const type = {
 
   bounds(o) {
     const rx = Math.abs(o.rx), ry = Math.abs(o.ry);
-    return { minX: o.cx - rx, minY: o.cy - ry, maxX: o.cx + rx, maxY: o.cy + ry };
+    const c = Math.cos(o.angle || 0), s = Math.sin(o.angle || 0);
+    const ex = o.angle ? Math.hypot(rx * c, ry * s) : rx, ey = o.angle ? Math.hypot(rx * s, ry * c) : ry;
+    return { minX: o.cx - ex, minY: o.cy - ey, maxX: o.cx + ex, maxY: o.cy + ey };
   },
 
   hitTest(o, p, env) {
@@ -61,35 +62,35 @@ export const type = {
     if (distToEllipseOutline(o, p) <= env.px(7)) return { part: 'body' };
     // filled shapes are selectable by clicking inside
     if (o.style.fillColor) {
-      const dx = (p.x - o.cx) / Math.max(1e-6, Math.abs(o.rx)), dy = (p.y - o.cy) / Math.max(1e-6, Math.abs(o.ry));
+      const l = toLocal(box(o), p);
+      const dx = l.x / Math.max(1e-6, Math.abs(o.rx)), dy = l.y / Math.max(1e-6, Math.abs(o.ry));
       if (dx * dx + dy * dy <= 1) return { part: 'body' };
     }
     return null;
   },
 
   handles(o, env) { return corners(o); },
+  handleCursor: cornerCursor,
 
   // Resize by dragging a corner: the dragged corner follows the pointer, the
   // opposite corner stays fixed; center and half-extents recompute.
   // The fixed corner is picked once per drag (select.js's per-drag `drag`
   // state), so crossing the opposite corner no longer makes it drift.
   moveHandle(o, id, p, env, drag) {
-    let fixed = drag?.fixed;
-    if (!fixed) {
-      const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
-      const c = corners(o).find((h) => h.id === opp);
-      fixed = { x: c.x, y: c.y };
-      if (drag) drag.fixed = fixed;
-    }
-    let nx = p.x, ny = p.y;
-    o.cx = (fixed.x + nx) / 2;
-    o.cy = (fixed.y + ny) / 2;
-    o.rx = Math.abs(nx - fixed.x) / 2;
-    o.ry = Math.abs(ny - fixed.y) / 2;
+    const d = dragCorner(box(o), id, p, drag);
+    o.cx = d.cx; o.cy = d.cy;
+    o.rx = Math.abs(d.w) / 2; o.ry = Math.abs(d.h) / 2;
     if (env && env.shiftDown) { const r = Math.max(o.rx, o.ry); o.rx = r; o.ry = r; }
   },
 
   translate(o, dx, dy) { o.cx += dx; o.cy += dy; },
+  // Any-angle image turn (src/rotate.js). A true circle looks the same turned.
+  rotateBy(o, R, theta) {
+    const c = R({ x: o.cx, y: o.cy });
+    o.cx = c.x; o.cy = c.y;
+    if (Math.abs(Math.abs(o.rx) - Math.abs(o.ry)) > 1e-9) addAngle(o, theta);
+  },
+  rotate90(o, R) { const c = R({ x: o.cx, y: o.cy }); o.cx = c.x; o.cy = c.y; [o.rx, o.ry] = [o.ry, o.rx]; },
 };
 
 // ---- creation state machine (drag bounding box) ----

@@ -7,6 +7,8 @@
 // for skipping this when Alt is held (see linear.js's snapHandle for the
 // established convention).
 
+import { dist, distToSegment, closestOnSegment } from './geom.js';
+
 // Capture and release use different thresholds (hysteresis) so a magnet is
 // easy to fall into but doesn't require pixel-perfect cursor control to stay
 // locked. SNAP_CAPTURE_TOL only applies while an axis is NOT currently
@@ -213,6 +215,61 @@ export function snapTranslate(bounds, dx, dy, env, { excludeIds, sticky } = {}) 
     guides.push({ a: { x: x0, y: ny.line }, b: { x: x1, y: ny.line } });
   }
   return { dx: outDx, dy: outDy, guides, sticky: { x: nx, y: ny } };
+}
+
+// Point snap onto existing dimensions, for picking the measured points of a NEW
+// dimension. Unlike snapPoint (alignment with far-reaching edge lines) this only
+// reacts to geometry really under the cursor. Targets come from the optional
+// type.snapGeometry(o) → { points, segs: [[p, q], …] }:
+//   1. a point (measured point / arrow tip) within the capture radius wins;
+//   2. otherwise the nearest spot on a segment (dimension or extension line).
+// Same capture/release hysteresis as above, measured from the raw cursor.
+// `from` is the already-picked other point: it may not be picked twice, and
+// lines running through it are ignored, so a short dimension is not pulled back
+// onto the line it starts from.
+// Returns { p, hit }; hit is null or { key, objId, kind: 'point'|'line', p, seg? }.
+// Pass the previous hit's key as `held`: targets are looked up afresh each call,
+// so an undone or moved object can never be snapped to at its old place.
+export function dimSnap(p, env, { held = null, from = null } = {}) {
+  const capture = env.px(SNAP_CAPTURE_TOL), release = env.px(SNAP_RELEASE_TOL), eps = env.px(0.5);
+  let point = null, line = null, heldHit = null;
+  for (const o of env.scene.objects) {
+    const g = env.typeFor(o.kind)?.snapGeometry?.(o);
+    if (!g) continue;
+    g.points.forEach((q, i) => {
+      if (from && dist(q, from) < eps) return;
+      const d = dist(q, p), key = `${o.id}:p${i}`;
+      const hit = { key, objId: o.id, kind: 'point', p: { x: q.x, y: q.y }, d };
+      if (key === held && d <= release) heldHit = hit;
+      if (d <= capture && (!point || d < point.d)) point = hit;
+    });
+    g.segs.forEach(([a, b], i) => {
+      if (dist(a, b) < eps || (from && distToSegment(from, a, b) < eps)) return;
+      const q = closestOnSegment(p, a, b), d = dist(q, p), key = `${o.id}:s${i}`;
+      const hit = { key, objId: o.id, kind: 'line', p: q, seg: { a, b }, d };
+      if (key === held && d <= release) heldHit = hit;
+      if (d <= capture && (!line || d < line.d)) line = hit;
+    });
+  }
+  let hit = point;
+  if (heldHit?.kind === 'point') hit = point && point.d < heldHit.d ? point : heldHit;
+  else if (!point) hit = heldHit && !(line && line.d < heldHit.d) ? heldHit : line;
+  return { p: hit ? { ...hit.p } : { x: p.x, y: p.y }, hit };
+}
+
+// Marker for a dimSnap hit: square = exact point, circle = somewhere on a line
+// (that line is also dashed over). Constant screen size, white halo.
+export function drawSnapMarker(ctx, env, hit) {
+  if (!hit) return;
+  if (hit.seg) drawGuides(ctx, env, [hit.seg]);
+  const r = env.px(5);
+  ctx.save();
+  ctx.beginPath();
+  if (hit.kind === 'point') ctx.rect(hit.p.x - r, hit.p.y - r, 2 * r, 2 * r);
+  else ctx.arc(hit.p.x, hit.p.y, r, 0, Math.PI * 2);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = env.px(4); ctx.stroke();
+  ctx.strokeStyle = env.accent; ctx.lineWidth = env.px(2); ctx.stroke();
+  ctx.restore();
 }
 
 // Shared renderer for the dashed alignment guides produced above.

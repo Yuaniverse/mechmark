@@ -27,6 +27,7 @@ export class App {
     this._panning = null;
     this.cursor = { x: 0, y: 0 }; // last world cursor
     this._hoverCanvas = false; // pointer currently over the canvas
+    this.docPreview = null;    // optional (ctx, env) drawn INSTEAD of image + annotations (uncommitted preview)
     this.overlayDraw = null;   // optional (ctx, env) overlay drawn above tool previews
 
     this._raf = 0;
@@ -171,7 +172,7 @@ export class App {
     this._drawGrid(ctx, W, H);
 
     // base image, or a display-only preview that is never saved/exported
-    const shownImage = this.scene.previewImage || this.scene.baseImage;
+    const shownImage = this.docPreview ? null : this.scene.previewImage || this.scene.baseImage;
     if (shownImage) {
       if (this.scene.previewImage || this.scene.imageHasAlpha) {
         ctx.save();
@@ -182,14 +183,18 @@ export class App {
       ctx.drawImage(shownImage, 0, 0, this.scene.imageSize.w, this.scene.imageSize.h);
     }
 
+    // Uncommitted whole-document preview (custom-angle rotation): stands in for
+    // the image, the annotations and their handles.
+    this.docPreview?.(ctx, this.env);
+
     // objects
-    for (const obj of this.scene.objects) {
+    for (const obj of this.docPreview ? [] : this.scene.objects) {
       const t = typeFor(obj.kind);
       t?.draw?.(ctx, obj, this.env);
     }
 
     // selection handles
-    for (const id of this.selection) {
+    for (const id of this.docPreview ? [] : this.selection) {
       const obj = this.scene.byId(id);
       const t = obj && typeFor(obj.kind);
       const handles = t?.handles?.(obj, this.env) || [];

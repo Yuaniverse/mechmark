@@ -133,6 +133,39 @@ body {
 .sb-group { display: flex; align-items: center; gap: 7px; }
 .sb-label { font-size: 11px; color: var(--text-muted-1); }
 .sb-div { width: 1px; height: 26px; background: var(--border); }
+.sb-select {
+  height: 30px; padding: 0 7px; border: 1px solid var(--control-border);
+  border-radius: 7px; background: var(--control-bg); color: var(--text-primary);
+  font: 12px var(--font-mono); cursor: pointer;
+}
+.sb-select:hover { border-color: var(--secondary-border); }
+.sb-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sb-btn {
+  height: 30px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--control-border); border-radius: 7px;
+  background: var(--control-bg); color: var(--text-primary);
+  font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+}
+.sb-btn:hover { border-color: var(--secondary-border); }
+.sb-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sb-btn:disabled { opacity: 0.45; cursor: default; }
+.sb-btn:disabled:hover { border-color: var(--control-border); }
+/* custom rotation angle (crop tool) */
+.rot-label { margin-left: 8px; }
+.rot-range { width: 130px; accent-color: var(--accent); cursor: pointer; }
+.rot-range:disabled { opacity: 0.45; cursor: default; }
+.rot-field {
+  height: 30px; padding: 0 8px 0 4px; display: inline-flex; align-items: center;
+  border: 1px solid var(--control-border); border-radius: 7px; background: var(--control-bg);
+  color: var(--text-primary); font-size: 13px; font-family: var(--font-mono);
+}
+.rot-field:hover { border-color: var(--secondary-border); }
+.rot-field:focus-within { border-color: var(--accent); }
+.rot-field:has(:disabled) { opacity: 0.45; border-color: var(--control-border); }
+.rot-num {
+  width: 44px; border: none; outline: none; background: none; padding: 0; text-align: right;
+  color: inherit; font: inherit;
+}
 
 .stepper {
   display: flex; align-items: center;
@@ -175,6 +208,9 @@ body {
 }
 .seg-cell { width: 34px; display: flex; align-items: center; justify-content: center; border: none; background: none; cursor: pointer; }
 .seg-cell.active { background: var(--segmented-active); }
+.auto-scale .seg-cell { width: auto; min-width: 44px; padding: 0 9px; font: inherit; font-size: 12px; color: var(--text-muted-1); white-space: nowrap; }
+.auto-scale .seg-cell:hover { color: var(--text-primary); }
+.auto-scale .seg-cell.active { color: var(--text-primary); font-weight: 600; }
 .text-align .seg-cell { width: 30px; color: var(--text-muted-1); }
 .text-align .seg-cell:hover { color: var(--text-primary); }
 .text-align .seg-cell.active { color: var(--text-primary); }
@@ -207,6 +243,9 @@ body {
 .copy-output { margin: 12px 0 6px; font-size: 12px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .copy-note { font-size: 11px; color: var(--text-muted-1); line-height: 1.6; margin: 6px 0 12px; }
 .copy-disclaimer { margin-bottom: 0; }
+.copy-office { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--control-border); }
+.copy-office .btn-secondary { width: 100%; justify-content: center; }
+.copy-office .copy-note { margin-bottom: 0; }
 .copy-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 .copy-control button:disabled, .copy-options button:disabled { opacity: .45; cursor: default; }
 .copy-control button:focus-visible, .copy-options button:focus-visible, .copy-preview-dialog button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -228,6 +267,9 @@ body {
 }
 .icon-btn:hover { background: var(--control-bg); color: var(--text-secondary); }
 .icon-btn:disabled { opacity: 0.4; cursor: default; }
+#btn-pin[hidden] { display: none; }
+#btn-pin:not(:disabled):hover { background: #fff1ef; color: var(--annotation); border-color: #f2c8c4; }
+#btn-pin:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn-secondary, .btn-primary {
   display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
   border-radius: 7px; font-size: 13px; cursor: pointer; border: none;

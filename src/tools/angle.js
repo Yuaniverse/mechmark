@@ -151,6 +151,8 @@ export const type = {
     }
   },
   translate(o, dx, dy) { for (const k of ['p1', 'p2', 'p3', 'p4']) o[k] = { x: o[k].x + dx, y: o[k].y + dy }; },
+  // Rigid turn: sA/sB are signs relative to the rays, so they stay valid.
+  rotate90(o, R) { for (const k of ['p1', 'p2', 'p3', 'p4']) o[k] = R(o[k]); },
   editText(o) { return { get: () => o.text, set: (t) => { o.text = t; }, pos: () => o._labelPos }; },
   flipArrows(o) { o.arrowsInside = !o.arrowsInside; },
 };

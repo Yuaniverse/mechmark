@@ -1,5 +1,6 @@
 // Copy-only output preferences. Never mutate the scene or editable PNG saves.
 import { sceneToClipboardImage, writeClipboardImage } from './io.js';
+import { sceneToGvml } from './ppt-export.js';
 
 export const COPY_PRESETS = Object.freeze([
   { id: 'original', label: '原尺寸', ratio: 1, detail: '保留原本清晰度' },
@@ -24,6 +25,12 @@ export function initCopyPanel({ scene, canvas, toast, canUse = () => true }) {
   let preset = COPY_PRESETS[0], revision = 0, generation = 0, timer = null;
   let result = null, calculating = false, pending = false, copying = false;
   let previewUrl = null, pointerDown = false;
+  // 複製給 PPT: editable Office shapes instead of a PNG (Electron only — the
+  // browser clipboard cannot write the format PowerPoint reads).
+  const officeHost = window.mechmarkHost?.writeOfficeShapes ? window.mechmarkHost : null;
+  const officeBox = get('copy-office'), officeBtn = get('copy-office-btn');
+  let officeBusy = false;
+  if (officeBox && officeHost) officeBox.hidden = false;
   const hasContent = () => !!scene.baseImage || scene.objects.length > 0;
   const isCurrent = (rev, gen, selected) => rev === revision && gen === generation && selected === preset;
 
@@ -58,7 +65,8 @@ export function initCopyPanel({ scene, canvas, toast, canUse = () => true }) {
   }
   function updateUI() {
     const content = hasContent();
-    button.disabled = panelCopy.disabled = get('copy-preview-copy').disabled = !content || copying;
+    button.disabled = panelCopy.disabled = get('copy-preview-copy').disabled = !content || copying || officeBusy;
+    if (officeBtn) officeBtn.disabled = !content || copying || officeBusy;
     toggle.disabled = !content;
     previewButton.disabled = !result || copying;
     const size = result ? formatBytes(result.blob.size) : (content ? '計算中…' : '—');
@@ -100,7 +108,9 @@ export function initCopyPanel({ scene, canvas, toast, canUse = () => true }) {
     }
   }
   async function copy() {
-    if (copying || !hasContent() || !canUse()) return false;
+    // One clipboard writer at a time: the PNG copy and 複製給 PPT both replace
+    // the whole clipboard, so whichever finished last would silently win.
+    if (copying || officeBusy || !hasContent() || !canUse()) return false;
     copying = true;
     const rev = revision, gen = generation, selected = preset;
     updateUI();
@@ -117,6 +127,23 @@ export function initCopyPanel({ scene, canvas, toast, canUse = () => true }) {
     } catch (err) { toast(`複製失敗：${err.message || '請重試'}`, true); return false; }
     finally { copying = false; updateUI(); }
   }
+  async function copyForOffice() {
+    if (!officeHost || officeBusy || copying || !hasContent() || !canUse()) return false;
+    officeBusy = true;
+    updateUI();
+    try {
+      const rev = revision, gen = generation;
+      const { bytes, shapeCount, skipped } = await sceneToGvml(scene);
+      if (rev !== revision || gen !== generation) { toast('圖片已變更，請再按一次複製給 PPT'); return false; }
+      const res = await officeHost.writeOfficeShapes(bytes);
+      if (!res?.ok) throw new Error(res?.error || '寫入剪貼簿失敗');
+      closePanel();
+      const note = skipped ? `（${skipped} 個標註無法轉換，已略過）` : '';
+      toast((shapeCount ? `已複製給 PPT · ${shapeCount} 個標註可以改` : '已複製給 PPT') + note, !!skipped, skipped ? 3200 : 2200);
+      return true;
+    } catch (err) { toast(`複製給 PPT 失敗：${err.message || '請重試'}`, true); return false; }
+    finally { officeBusy = false; updateUI(); }
+  }
   function reset() {
     generation++; preset = COPY_PRESETS[0];
     choices.querySelectorAll('input').forEach((r) => { r.checked = r.value === preset.id; });
@@ -130,6 +157,7 @@ export function initCopyPanel({ scene, canvas, toast, canUse = () => true }) {
   });
   button.addEventListener('click', copy);
   panelCopy.addEventListener('click', copy);
+  officeBtn?.addEventListener('click', copyForOffice);
   get('copy-panel-close').addEventListener('click', () => closePanel(true));
   previewButton.addEventListener('click', () => {
     if (!result) return;
@@ -184,5 +212,5 @@ export function initCopyPanel({ scene, canvas, toast, canUse = () => true }) {
     if (!panel.contains(e.target)) invalidate();
   });
   updateUI();
-  return { copy, reset, invalidate, setPreset, get preset() { return preset.id; }, get result() { return result; } };
+  return { copy, copyForOffice, reset, invalidate, setPreset, get preset() { return preset.id; }, get result() { return result; } };
 }

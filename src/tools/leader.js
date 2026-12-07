@@ -89,6 +89,14 @@ export const type = {
     o.elbow = { x: o.elbow.x + dx, y: o.elbow.y + dy };
     o.shoulderEnd = { x: o.shoulderEnd.x + dx, y: o.shoulderEnd.y + dy };
   },
+  // Tip and elbow turn with the image; the shoulder must stay horizontal (text
+  // upright), so rebuild it at the same length, pointing away from the tip.
+  rotate90(o, R) {
+    const len = Math.abs(o.shoulderEnd.x - o.elbow.x);
+    o.tip = R(o.tip); o.elbow = R(o.elbow);
+    const right = o.elbow.x >= o.tip.x;
+    o.shoulderEnd = { x: o.elbow.x + (right ? len : -len), y: o.elbow.y };
+  },
   editText(o) { return { get: () => o.text, set: (t) => { o.text = t; }, pos: () => o.shoulderEnd }; },
 };
 

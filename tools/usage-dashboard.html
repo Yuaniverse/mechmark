@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MechMark 使用統計</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f5f4f1;
+    --surface-1: #fcfcfb;
+    --surface-2: #f0efec;
+    --border: #e4e3df;
+    --grid: #e9e8e4;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #7a7974;
+    --series-1: #2a78d6;
+    --series-1-wash: rgba(42, 120, 214, .10);
+    --good: #0a7f3f;
+    --critical: #c23934;
+    --cell-empty: #f3f2ef;
+    --cell-open: #d9d8d3;
+    --seq-1: #9ec5f4; --seq-2: #5598e7; --seq-3: #2a78d6; --seq-4: #1c5cab; --seq-5: #0d366b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --surface-0: #121211;
+      --surface-1: #1a1a19;
+      --surface-2: #242423;
+      --border: #33332f;
+      --grid: #2c2c29;
+      --text-primary: #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted: #8f8e86;
+      --series-1: #3987e5;
+      --series-1-wash: rgba(57, 135, 229, .14);
+      --good: #4cc27e;
+      --critical: #ef7b77;
+      --cell-empty: #20201f;
+      --cell-open: #4a4a46;
+      --seq-1: #184f95; --seq-2: #256abf; --seq-3: #3987e5; --seq-4: #6da7ec; --seq-5: #b7d3f6;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: #121211; --surface-1: #1a1a19; --surface-2: #242423; --border: #33332f; --grid: #2c2c29;
+    --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+    --series-1: #3987e5; --series-1-wash: rgba(57, 135, 229, .14); --good: #4cc27e; --critical: #ef7b77;
+    --cell-empty: #20201f; --cell-open: #4a4a46;
+    --seq-1: #184f95; --seq-2: #256abf; --seq-3: #3987e5; --seq-4: #6da7ec; --seq-5: #b7d3f6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 14px/1.5 "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px; margin-bottom: 20px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  .meta { color: var(--text-muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-1); }
+  .seg button, .btn {
+    font: inherit; font-size: 13px; color: var(--text-secondary); background: none; border: 0;
+    padding: 5px 12px; cursor: pointer;
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { color: var(--text-primary); background: var(--surface-2); font-weight: 600; }
+  .btn { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+  .btn[aria-pressed="true"] { color: var(--series-1); border-color: var(--series-1); background: var(--series-1-wash); font-weight: 600; }
+  .btn:hover, .seg button:hover { color: var(--text-primary); }
+  .btn[aria-pressed="true"]:hover { color: var(--series-1); }
+  .empty { color: var(--text-muted); font-size: 13px; padding: 24px 0; text-align: center; }
+
+  .error { display: none; padding: 12px 16px; border-radius: 10px; margin-bottom: 16px;
+    border: 1px solid var(--critical); color: var(--text-primary); background: var(--surface-1); }
+  .error.show { display: block; }
+
+  .tiles { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+  .tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; }
+  .tile { padding: 14px 16px; }
+  .tile .label { color: var(--text-secondary); font-size: 13px; }
+  .tile .value { font-size: 32px; font-weight: 600; line-height: 1.2; margin-top: 4px; }
+  .tile.hero .value { font-size: 52px; }
+  .tile .delta { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .delta .up { color: var(--good); font-weight: 600; }
+  .delta .down { color: var(--critical); font-weight: 600; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .card { padding: 14px 16px 10px; margin-bottom: 12px; min-width: 0; }
+  .grid2 .card { margin-bottom: 0; }
+  .card h2 { font-size: 15px; font-weight: 600; margin: 0; }
+  .card .sub { color: var(--text-muted); font-size: 12px; margin: 2px 0 8px; }
+  .chart { width: 100%; position: relative; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .axis text, .ylab { fill: var(--text-muted); font-size: 11px; }
+  .gridline { stroke: var(--grid); stroke-width: 1; }
+  .baseline { stroke: var(--border); stroke-width: 1; }
+  .weekend { fill: var(--surface-2); }
+  .bar { fill: var(--series-1); }
+  .hit { fill: transparent; cursor: default; }
+  .hit:hover + .bar, .col:hover .bar { opacity: .8; }
+  .endlabel { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; color: var(--text-secondary); font-size: 12px; margin: 4px 0 6px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+
+  .heat-wrap { overflow-x: auto; }
+  .heat text { fill: var(--text-secondary); font-size: 11px; }
+  .heat .daylab { fill: var(--text-muted); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.id { font-family: Consolas, monospace; }
+  .minibar { display: inline-block; height: 8px; border-radius: 0 3px 3px 0; background: var(--series-1); vertical-align: 0; margin-left: 8px; }
+  .tag { font-size: 11px; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 6px; padding: 0 5px; margin-left: 6px; }
+  details { margin-top: 6px; color: var(--text-secondary); font-size: 13px; }
+  details summary { cursor: pointer; padding: 4px 0; }
+  .tablewrap { overflow-x: auto; }
+  .notes { color: var(--text-muted); font-size: 12px; line-height: 1.7; margin-top: 16px; }
+  .notes ul { margin: 4px 0 0; padding-left: 18px; }
+
+  #tip {
+    position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); white-space: nowrap;
+  }
+  #tip b { font-weight: 600; }
+  #tip .m { color: var(--text-muted); }
+
+  @media (max-width: 760px) {
+    .tiles { grid-template-columns: 1fr 1fr; }
+    .tile.hero { grid-column: span 2; }
+    .grid2 { grid-template-columns: 1fr; }
+    .grid2 .card { margin-bottom: 0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>MechMark 使用統計</h1>
+      <div class="meta" id="meta">讀取中…</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="controls">
+      <div class="seg" id="range" role="group" aria-label="時間範圍">
+        <button data-r="14">最近 14 天</button>
+        <button data-r="30">最近 30 天</button>
+        <button data-r="all">全部</button>
+      </div>
+      <button class="btn" id="hide-weekends" aria-pressed="false" title="在圖表與每日表格中隱藏週六與週日">隱藏六日</button>
+      <button class="btn" id="reload" title="重新讀取共用資料夾的紀錄">重新整理</button>
+    </div>
+  </header>
+
+  <div class="error" id="err"></div>
+
+  <section class="tiles">
+    <div class="tile hero"><div class="label">最近 7 天有在用的人</div><div class="value" id="k-active">–</div><div class="delta" id="k-active-d"></div></div>
+    <div class="tile"><div class="label">最近 7 天截圖</div><div class="value" id="k-caps7">–</div><div class="delta" id="k-caps7-d"></div></div>
+    <div class="tile"><div class="label">用過的人（累計）</div><div class="value" id="k-users">–</div><div class="delta" id="k-users-d"></div></div>
+    <div class="tile"><div class="label">總截圖</div><div class="value" id="k-caps">–</div><div class="delta" id="k-caps-d"></div></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>每天有幾個人在用</h2>
+      <div class="sub" id="sub-users">有打開視窗或有截圖，就算有用 · 灰底是週末</div>
+      <div class="chart" id="c-users"></div>
+    </div>
+    <div class="card">
+      <h2>每天截了幾張圖</h2>
+      <div class="sub" id="sub-caps">所有人加起來 · 灰底是週末</div>
+      <div class="chart" id="c-caps"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>用過的人（累計）</h2>
+    <div class="sub">第一次出現在紀錄裡的那天起算</div>
+    <div class="chart" id="c-cum"></div>
+  </section>
+
+  <section class="card">
+    <h2>每個人每天的使用狀況</h2>
+    <div class="sub">一列是一個人（匿名），一格是一天 · 顏色越深截圖越多</div>
+    <div class="legend" id="heat-legend"></div>
+    <div class="heat-wrap"><div class="chart" id="c-heat"></div></div>
+  </section>
+
+  <section class="card">
+    <h2>每個人</h2>
+    <div class="sub">全部期間 · 依使用天數排序</div>
+    <div class="tablewrap"><table id="t-users"></table></div>
+    <details>
+      <summary>看每天的數字</summary>
+      <div class="tablewrap"><table id="t-days"></table></div>
+    </details>
+  </section>
+
+  <div class="notes">
+    <b>看數字前要知道：</b>
+    <ul>
+      <li>今天的數字永遠不會出現。程式只在「下一次打開」時才上傳已經過完的日子，所以最近一兩天的數字會慢慢補上。</li>
+      <li>每台電腦的安裝有一個隨機編號；重新安裝會換新編號，所以「人數」可能略多。</li>
+      <li>只有 WTQ_JI0000 群組能寫入共用資料夾，群組外的人不會被算到。</li>
+      <li>這頁每 5 分鐘自動重新讀一次紀錄。</li>
+    </ul>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const NS = 'http://www.w3.org/2000/svg';
+  const WD = ['日', '一', '二', '三', '四', '五', '六'];
+  const tip = $('tip');
+  let data = null;
+  let range = '30';
+  let hideWeekends = false;
+  try {
+    range = localStorage.getItem('mechmark.usage.range') || '30';
+    hideWeekends = localStorage.getItem('mechmark.usage.hideWeekends') === '1';
+  } catch { /* storage unavailable */ }
+
+  // ---- dates (YYYY-MM-DD strings, local calendar) ----
+  const pad = (n) => String(n).padStart(2, '0');
+  const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return fmt(d); };
+  const short = (s) => { const d = parse(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
+  const wd = (s) => parse(s).getDay();
+  const isWeekend = (s) => { const w = wd(s); return w === 0 || w === 6; };
+  const daysBetween = (a, b) => { const out = []; for (let s = a; s <= b; s = addDays(s, 1)) out.push(s); return out; };
+  const num = (n) => n.toLocaleString('en-US');
+
+  // ---- svg helpers ----
+  function el(tag, attrs = {}, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  // Whole-number axis (people and screenshots are counts): at most 5 steps,
+  // with ~10% headroom so the peak label clears the top.
+  function scale(v) {
+    const target = Math.max(1, v * 1.1);
+    for (const p of [1, 10, 100, 1000, 10000]) {
+      for (const m of [1, 2, 5]) {
+        const step = m * p;
+        if (target / step <= 5) return { max: Math.ceil(target / step) * step, step };
+      }
+    }
+    return { max: Math.ceil(target), step: Math.ceil(target / 5) };
+  }
+  function ticks({ max, step }) {
+    const out = [];
+    for (let t = 0; t <= max; t += step) out.push(t);
+    return out;
+  }
+  // Column with a 4px rounded data-end and a square baseline.
+  function colPath(x, y, w, h) {
+    if (h <= 0) return '';
+    const r = Math.min(4, w / 2, h);
+    return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+  }
+  function showTip(html, ev) {
+    tip.innerHTML = html;
+    tip.style.display = 'block';
+    const r = tip.getBoundingClientRect();
+    let x = ev.clientX + 14, y = ev.clientY - r.height - 10;
+    if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14;
+    if (y < 8) y = ev.clientY + 16;
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  }
+  const hideTip = () => { tip.style.display = 'none'; };
+
+  // Shared x-axis frame for the day-based charts.
+  function frame(host, days, sc, height = 200) {
+    const max = sc.max;
+    host.innerHTML = '';
+    const W = Math.max(280, host.clientWidth);
+    const m = { l: 32, r: 8, t: 14, b: 22 };
+    const svg = el('svg', { viewBox: `0 0 ${W} ${height}`, height, role: 'img' }, host);
+    const pw = W - m.l - m.r, ph = height - m.t - m.b;
+    const band = pw / days.length;
+    const y = (v) => m.t + ph - (v / max) * ph;
+    days.forEach((d, i) => { if (isWeekend(d)) el('rect', { class: 'weekend', x: m.l + i * band, y: m.t, width: band, height: ph }, svg); });
+    const axis = el('g', { class: 'axis' }, svg);
+    for (const t of ticks(sc)) {
+      el('line', { class: t === 0 ? 'baseline' : 'gridline', x1: m.l, x2: W - m.r, y1: y(t), y2: y(t) }, svg);
+      el('text', { x: m.l - 6, y: y(t) + 4, 'text-anchor': 'end' }, axis).textContent = num(t);
+    }
+    // Every label if there is room, otherwise Mondays only (skip if too close to previous label).
+    const every = band >= 30;
+    let lastX = -Infinity;
+    days.forEach((d, i) => {
+      if (!every && wd(d) !== 1 && i !== 0) return;
+      const x = m.l + i * band + band / 2;
+      if (!every && x - lastX < 32) return;
+      lastX = x;
+      el('text', { x, y: height - 6, 'text-anchor': 'middle' }, axis).textContent = short(d);
+    });
+    return { svg, m, pw, ph, band, y, W, height };
+  }
+
+  function columns(host, days, values, unit, tipFor) {
+    if (!days.length) { host.innerHTML = '<div class="empty">此範圍沒有符合條件的日期</div>'; return; }
+    const f = frame(host, days, scale(Math.max(...values)));
+    const bw = Math.min(24, Math.max(2, f.band - 2));
+    let peak = 0;
+    values.forEach((v, i) => { if (v > values[peak]) peak = i; });
+    days.forEach((d, i) => {
+      const g = el('g', { class: 'col' }, f.svg);
+      const x = f.m.l + i * f.band + (f.band - bw) / 2;
+      const yv = f.y(values[i]);
+      el('path', { class: 'bar', d: colPath(x, yv, bw, f.m.t + f.ph - yv) }, g);
+      const hit = el('rect', { class: 'hit', x: f.m.l + i * f.band, y: f.m.t, width: f.band, height: f.ph }, g);
+      hit.addEventListener('mousemove', (ev) => showTip(tipFor(d, values[i]), ev));
+      hit.addEventListener('mouseleave', hideTip);
+    });
+    if (values[peak] > 0) {
+      const x = f.m.l + peak * f.band + f.band / 2;
+      el('text', { class: 'endlabel', x, y: f.y(values[peak]) - 5, 'text-anchor': 'middle' }, f.svg).textContent = num(values[peak]);
+    }
+  }
+
+  function cumulative(host, days, values) {
+    if (!days.length) { host.innerHTML = '<div class="empty">此範圍沒有符合條件的日期</div>'; return; }
+    const f = frame(host, days, scale(Math.max(...values)), 180);
+    const cx = (i) => f.m.l + i * f.band + f.band / 2;
+    const pts = values.map((v, i) => [cx(i), f.y(v)]);
+    const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0] + ',' + p[1]).join('');
+    el('path', { d: `${line}L${pts[pts.length - 1][0]},${f.m.t + f.ph}L${pts[0][0]},${f.m.t + f.ph}Z`, fill: 'var(--series-1-wash)' }, f.svg);
+    el('path', { d: line, fill: 'none', stroke: 'var(--series-1)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, f.svg);
+    const last = pts[pts.length - 1];
+    el('circle', { cx: last[0], cy: last[1], r: 4.5, fill: 'var(--series-1)', stroke: 'var(--surface-1)', 'stroke-width': 2 }, f.svg);
+    el('text', { class: 'endlabel', x: last[0] - 8, y: last[1] - 9, 'text-anchor': 'end' }, f.svg).textContent = `${values[values.length - 1]} 人`;
+    // Crosshair + tooltip.
+    const cross = el('line', { x1: 0, x2: 0, y1: f.m.t, y2: f.m.t + f.ph, stroke: 'var(--text-muted)', 'stroke-width': 1, visibility: 'hidden' }, f.svg);
+    const dot = el('circle', { r: 4.5, fill: 'var(--series-1)', stroke: 'var(--surface-1)', 'stroke-width': 2, visibility: 'hidden' }, f.svg);
+    const hit = el('rect', { class: 'hit', x: f.m.l, y: f.m.t, width: f.pw, height: f.ph }, f.svg);
+    hit.addEventListener('mousemove', (ev) => {
+      const box = f.svg.getBoundingClientRect();
+      const sx = (ev.clientX - box.left) * (f.W / box.width);
+      const i = Math.max(0, Math.min(days.length - 1, Math.floor((sx - f.m.l) / f.band)));
+      cross.setAttribute('x1', cx(i)); cross.setAttribute('x2', cx(i)); cross.setAttribute('visibility', 'visible');
+      dot.setAttribute('cx', cx(i)); dot.setAttribute('cy', f.y(values[i])); dot.setAttribute('visibility', 'visible');
+      showTip(`<b>${short(days[i])}（${WD[wd(days[i])]}）</b><br>累計 ${values[i]} 人`, ev);
+    });
+    hit.addEventListener('mouseleave', () => { hideTip(); cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); });
+  }
+
+  const BINS = [[1, 2, '1–2 張'], [3, 5, '3–5 張'], [6, 10, '6–10 張'], [11, 20, '11–20 張'], [21, Infinity, '21 張以上']];
+  const cellFill = (e) => {
+    if (!e) return 'var(--cell-empty)';
+    if (!e.captures) return e.opened ? 'var(--cell-open)' : 'var(--cell-empty)';
+    const i = BINS.findIndex(([lo, hi]) => e.captures >= lo && e.captures <= hi);
+    return `var(--seq-${i + 1})`;
+  };
+
+  function heatmap(host, days, rows, byKey) {
+    host.innerHTML = '';
+    if (!days.length) { host.innerHTML = '<div class="empty">此範圍沒有符合條件的日期</div>'; return; }
+    const labW = 78, top = 18;
+    const avail = Math.max(280, host.parentElement.clientWidth) - labW;
+    const cell = Math.max(12, Math.min(30, Math.floor(avail / days.length)));
+    const W = labW + cell * days.length, H = top + cell * rows.length + 4;
+    const svg = el('svg', { class: 'heat', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img' }, host);
+    svg.style.width = W + 'px';
+    const every = cell >= 38;
+    let lastX = -Infinity;
+    days.forEach((d, i) => {
+      if (!every && wd(d) !== 1 && i !== 0) return;
+      const x = labW + i * cell + cell / 2;
+      if (!every && x - lastX < 32) return;
+      lastX = x;
+      el('text', { class: 'daylab', x, y: 11, 'text-anchor': 'middle' }, svg).textContent = short(d);
+    });
+    rows.forEach((u, r) => {
+      el('text', { x: 0, y: top + r * cell + cell / 2 + 4, 'font-family': 'Consolas, monospace' }, svg).textContent = u.id.slice(0, 8);
+      days.forEach((d, i) => {
+        const e = byKey.get(`${u.id}|${d}`);
+        const rect = el('rect', { x: labW + i * cell + 1, y: top + r * cell + 1, width: cell - 2, height: cell - 2, rx: 3, fill: cellFill(e) }, svg);
+        rect.addEventListener('mousemove', (ev) => {
+          const what = !e || (!e.opened && !e.captures) ? '<span class="m">沒用</span>'
+            : e.captures ? `截圖 ${e.captures} 張` : '有打開，沒截圖';
+          showTip(`<b>${u.id.slice(0, 8)}</b> · ${short(d)}（${WD[wd(d)]}）<br>${what}`, ev);
+        });
+        rect.addEventListener('mouseleave', hideTip);
+      });
+    });
+    $('heat-legend').innerHTML =
+      `<span><i style="background:var(--cell-empty);outline:1px solid var(--border)"></i>沒用</span>` +
+      `<span><i style="background:var(--cell-open)"></i>有打開、沒截圖</span>` +
+      BINS.map(([, , l], i) => `<span><i style="background:var(--seq-${i + 1})"></i>${l}</span>`).join('');
+  }
+
+  function setDelta(id, cur, prev, label) {
+    const node = $(id);
+    if (prev == null) { node.textContent = label || ''; return; }
+    if (!prev) { node.innerHTML = cur ? `<span class="up">▲ 新增</span> 比前 7 天` : '前 7 天也是 0'; return; }
+    const pct = Math.round(((cur - prev) / prev) * 100);
+    if (pct === 0) { node.textContent = '跟前 7 天一樣'; return; }
+    node.innerHTML = `<span class="${pct > 0 ? 'up' : 'down'}">${pct > 0 ? '▲' : '▼'} ${Math.abs(pct)}%</span> 比前 7 天（${num(prev)}）`;
+  }
+
+  function render() {
+    if (!data) return;
+    const entries = data.entries;
+    const byKey = new Map(entries.map((e) => [`${e.id}|${e.day}`, e]));
+    const used = (e) => e.opened || e.captures > 0;
+    const yesterday = addDays(fmt(new Date()), -1);
+    const first = entries.reduce((m, e) => (e.day < m ? e.day : m), yesterday);
+    const allDays = daysBetween(first, yesterday);
+    const baseDays = range === 'all' ? allDays : allDays.slice(-Number(range));
+    const days = hideWeekends ? baseDays.filter((d) => !isWeekend(d)) : baseDays;
+    const tableDays = hideWeekends ? allDays.filter((d) => !isWeekend(d)) : allDays;
+
+    $('sub-users').textContent = hideWeekends ? '有打開視窗或有截圖，就算有用 · 已隱藏六日' : '有打開視窗或有截圖，就算有用 · 灰底是週末';
+    $('sub-caps').textContent = hideWeekends ? '所有人加起來 · 已隱藏六日' : '所有人加起來 · 灰底是週末';
+
+    // Per-day and per-user aggregates.
+    const perDay = new Map(allDays.map((d) => [d, { users: 0, captures: 0 }]));
+    const users = new Map();
+    for (const e of entries) {
+      const pd = perDay.get(e.day);
+      if (pd) { pd.captures += e.captures; if (used(e)) pd.users += 1; }
+      const u = users.get(e.id) || { id: e.id, first: '', last: '', days: 0, caps: 0, v: '' };
+      u.caps += e.captures;
+      if (used(e)) { u.days += 1; if (!u.first || e.day < u.first) u.first = e.day; if (e.day > u.last) u.last = e.day; }
+      if (e.v > u.v) u.v = e.v;
+      users.set(e.id, u);
+    }
+    const rows = [...users.values()].filter((u) => u.days > 0).sort((a, b) => b.days - a.days || b.caps - a.caps);
+
+    // KPIs over the last 7 finished days vs the 7 before.
+    const w1 = new Set(allDays.slice(-7)), w0 = new Set(allDays.slice(-14, -7));
+    const activeIn = (set) => new Set(entries.filter((e) => set.has(e.day) && used(e)).map((e) => e.id)).size;
+    const capsIn = (set) => entries.filter((e) => set.has(e.day)).reduce((s, e) => s + e.captures, 0);
+    const newIn = (set) => rows.filter((u) => set.has(u.first)).length;
+    const totalCaps = rows.reduce((s, u) => s + u.caps, 0);
+    $('k-active').textContent = num(activeIn(w1));
+    setDelta('k-active-d', activeIn(w1), w0.size ? activeIn(w0) : null);
+    $('k-caps7').textContent = num(capsIn(w1));
+    setDelta('k-caps7-d', capsIn(w1), w0.size ? capsIn(w0) : null);
+    $('k-users').textContent = num(rows.length);
+    $('k-users-d').textContent = `最近 7 天新來 ${newIn(w1)} 人`;
+    $('k-caps').textContent = num(totalCaps);
+    $('k-caps-d').textContent = `從 ${short(first)} 起，平均每人 ${rows.length ? Math.round(totalCaps / rows.length) : 0} 張`;
+
+    columns($('c-users'), days, days.map((d) => perDay.get(d).users), '人',
+      (d, v) => `<b>${short(d)}（${WD[wd(d)]}）</b><br>${v} 人在用`);
+    columns($('c-caps'), days, days.map((d) => perDay.get(d).captures), '張',
+      (d, v) => `<b>${short(d)}（${WD[wd(d)]}）</b><br>截圖 ${num(v)} 張`);
+
+    let seen = 0;
+    const firstCount = new Map();
+    for (const u of rows) firstCount.set(u.first, (firstCount.get(u.first) || 0) + 1);
+    const cumByDay = new Map();
+    for (const d of allDays) {
+      seen += firstCount.get(d) || 0;
+      cumByDay.set(d, seen);
+    }
+    cumulative($('c-cum'), days, days.map((d) => cumByDay.get(d)));
+
+    heatmap($('c-heat'), days, rows, byKey);
+
+    const maxCaps = Math.max(1, ...rows.map((u) => u.caps));
+    const newSince = allDays.slice(-7)[0];
+    $('t-users').innerHTML =
+      '<tr><th>匿名編號</th><th>第一次</th><th>最後一次</th><th class="num">用了幾天</th><th class="num">截圖</th><th></th><th>版本</th></tr>' +
+      rows.map((u) => `<tr><td class="id">${u.id.slice(0, 8)}${u.first >= newSince ? '<span class="tag">新</span>' : ''}</td>` +
+        `<td>${short(u.first)}</td><td>${short(u.last)}</td><td class="num">${u.days}</td><td class="num">${num(u.caps)}</td>` +
+        `<td><span class="minibar" style="width:${Math.round((u.caps / maxCaps) * 120)}px"></span></td><td>${u.v}</td></tr>`).join('');
+    $('t-days').innerHTML = '<tr><th>日期</th><th class="num">在用的人</th><th class="num">截圖</th></tr>' +
+      [...tableDays].reverse().map((d) => `<tr><td>${short(d)}（${WD[wd(d)]}）</td><td class="num">${perDay.get(d).users}</td><td class="num">${num(perDay.get(d).captures)}</td></tr>`).join('');
+
+    const t = (iso) => { const d = new Date(iso); return `${short(fmt(d))} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+    $('meta').textContent = `紀錄最後更新 ${t(data.logUpdated)} · 這頁讀取於 ${t(data.readAt)} · 資料到 ${short(yesterday)}` +
+      (data.bad ? ` · 跳過 ${data.bad} 行壞資料` : '');
+  }
+
+  async function load() {
+    try {
+      const res = await fetch('/api/usage', { cache: 'no-store' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      data = body;
+      $('err').classList.remove('show');
+      render();
+    } catch (err) {
+      $('err').textContent = `讀不到共用資料夾的紀錄（${err.message}）。確認電腦有連上公司網路，再按「重新整理」。` +
+        (data ? '下面是上一次讀到的數字。' : '');
+      $('err').classList.add('show');
+    }
+  }
+
+  function reflectRange() {
+    for (const b of $('range').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.r === range));
+  }
+  function reflectWeekends() {
+    $('hide-weekends').setAttribute('aria-pressed', String(hideWeekends));
+  }
+  $('range').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    range = b.dataset.r;
+    try { localStorage.setItem('mechmark.usage.range', range); } catch { /* storage unavailable */ }
+    reflectRange();
+    render();
+  });
+  $('hide-weekends').addEventListener('click', () => {
+    hideWeekends = !hideWeekends;
+    try { localStorage.setItem('mechmark.usage.hideWeekends', hideWeekends ? '1' : '0'); } catch { /* storage unavailable */ }
+    reflectWeekends();
+    render();
+  });
+  $('reload').addEventListener('click', load);
+  let rt;
+  addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(render, 120); });
+  addEventListener('scroll', hideTip, { passive: true });
+  reflectRange();
+  reflectWeekends();
+  load();
+  setInterval(load, 5 * 60 * 1000);
+})();
+</script>
+</body>
+</html>

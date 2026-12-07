@@ -1,7 +1,7 @@
 // ===== MechMark Electron shell (Phase 2) =====
 // Wraps the Phase-1 web canvas in a desktop window, serving the unchanged
 // ES-module engine over a custom privileged "app://" scheme (NOT file://).
-import { app, BrowserWindow, protocol, globalShortcut, ipcMain, net, Tray, Menu, nativeImage, clipboard } from 'electron';
+import { app, BrowserWindow, protocol, globalShortcut, ipcMain, net, Tray, Menu, nativeImage, clipboard, screen } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join, normalize, sep } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
@@ -10,10 +10,16 @@ import { tmpdir } from 'node:os';
 import * as ocr from './ocr.js';
 import * as recentStore from './recent-store.js';
 import { OpenFileQueue } from './open-file.js';
+import * as usage from './usage.js';
+import { createFloatingImageManager } from './floating-image.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Repo root is the parent of electron/. All app:// URLs resolve under here.
 const ROOT = normalize(join(__dirname, '..'));
+let floatingImages = null;
+export function suspendFloatingImagesForCapture() {
+  return floatingImages?.suspendForCapture() ?? { windows: [], release() {} };
+}
 
 // Dev affordance: MECHMARK_USER_DATA isolates userData (settings, caches, and
 // the single-instance lock). Without it a dev run cannot coexist with a running
@@ -141,6 +147,14 @@ function registerAppProtocol() {
     // capture.js. Served over the protocol so the 'overlay:arm' IPC payload
     // carries a short URL instead of a multi-MB base64 data URL.
     const u = new URL(request.url);
+    // Full-resolution floating snapshots stay in memory only while their
+    // owning window exists. Opaque ids avoid an enumerable image endpoint.
+    if (u.host === 'pins') {
+      const png = floatingImages?.getImage(u.pathname.replace(/^\/+/, ''));
+      return png
+        ? new Response(png, { headers: { 'content-type': 'image/png', 'cache-control': 'no-store' } })
+        : new Response('Not Found', { status: 404 });
+    }
     if (u.host === 'shots') {
       const id = Number(u.pathname.replace(/^\/+/, ''));
       const buf = captureModule && typeof captureModule.getShotPreview === 'function'
@@ -400,10 +414,28 @@ function createTray() {
   if (image.isEmpty()) image = nativeImage.createEmpty();
   tray = new Tray(image);
   tray.setToolTip('MechMark');
+  updateTrayMenu();
+  // Single/double click on the tray icon restores the window.
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+}
+
+function updateTrayMenu() {
+  if (!tray || tray.isDestroyed() || isQuitting) return;
   const menu = Menu.buildFromTemplate([
     { label: '顯示 MechMark', click: () => showMainWindow() },
     { label: '截圖', click: () => triggerCapture() },
     { label: '長截圖', click: () => triggerCapture({ mode: 'scroll' }) },
+    {
+      label: `懸浮圖片（${floatingImages?.count ?? 0}）`,
+      enabled: !!floatingImages?.count,
+      submenu: [
+        { label: floatingImages?.hidden ? '顯示全部懸浮圖' : '隱藏全部懸浮圖', click: () => floatingImages.setHidden(!floatingImages.hidden) },
+        { label: '重設全部透明度', click: () => floatingImages.resetOpacity() },
+        { type: 'separator' },
+        { label: '關閉全部懸浮圖', click: () => floatingImages.closeAll() },
+      ],
+    },
     { type: 'separator' },
     {
       // Background resource switch: keeps Chromium's capture pipeline warm
@@ -427,9 +459,6 @@ function createTray() {
     },
   ]);
   tray.setContextMenu(menu);
-  // Single/double click on the tray icon restores the window.
-  tray.on('click', () => showMainWindow());
-  tray.on('double-click', () => showMainWindow());
 }
 
 function createMainWindow() {
@@ -451,6 +480,8 @@ function createMainWindow() {
   });
 
   hardenNavigation(mainWindow);
+  mainWindow.on('show', () => usage.noteOpen());
+  mainWindow.on('focus', () => usage.noteOpen()); // a window left open for days still counts each day it is used
 
   // Removing the default application menu (Menu.setApplicationMenu(null), below)
   // also removes its built-in accelerators, including F12/Ctrl+Shift+I for
@@ -543,11 +574,18 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
 
   loadSettings();
+  // Anonymous usage counting — see electron/usage.js for what is (not) recorded.
+  usage.initUsage({ userDataDir: app.getPath('userData'), version: app.getVersion(), packaged: app.isPackaged });
   // Reconcile the OS login entry with the persisted intent on every launch.
   // saveSettings() is the source of truth for what the user wants; the registry
   // can drift (manual removal via Windows Settings/Task Manager, reinstall to a
   // new path). No-op in dev (applyLoginItem guards on app.isPackaged).
   applyLoginItem();
+  floatingImages = createFloatingImageManager({
+    BrowserWindow, screen, nativeImage, clipboard,
+    preload: join(__dirname, 'floating-image-preload.cjs'),
+    hardenNavigation, onChange: updateTrayMenu,
+  });
   registerAppProtocol();
   createMainWindow();
   createTray();
@@ -593,6 +631,18 @@ app.whenReady().then(() => {
 
   // Renderer-initiated capture (preload: mechmarkHost.requestCapture()).
   ipcMain.on('mechmark:request-capture', () => { triggerCapture(); });
+  ipcMain.handle('mechmark:pin-image', async (event, payload) => {
+    const win = getMainWindow();
+    if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return { ok: false, error: '無法從此視窗建立懸浮圖片' };
+    const result = await floatingImages.open(payload, win);
+    // Wait for the image to decode and show before handing the desktop back.
+    if (result.ok && !result.hidden && !win.isDestroyed() && win.isVisible()) win.minimize();
+    return result;
+  });
+  ipcMain.handle('floating:action', (event, action, value) => floatingImages.handle(event, action, value));
+  ipcMain.on('floating:drag', (event, action) => {
+    if (['drag-move', 'drag-end', 'resize-move', 'resize-end'].includes(action)) floatingImages.handle(event, action);
+  });
 
   // Acknowledged main -> renderer file delivery. Restrict readiness signals
   // to the main window so another webContents cannot drain this private queue.
@@ -668,6 +718,28 @@ app.whenReady().then(() => {
     } catch (err) {
       console.error('[mechmark] clipboard:read-image failed:', err);
       return null;
+    }
+  });
+
+  // 複製給 PPT: put the renderer-built Office shape package (src/ppt-export.js)
+  // on the clipboard under the name PowerPoint reads ("Art::GVML ClipFormat").
+  // writeBuffer replaces the whole clipboard, so only this one format is set —
+  // that is intended: this button is the "editable in Office" copy, Ctrl+C
+  // stays the PNG copy. Verified with dev/ppt-clip/electron-write-test.cjs.
+  ipcMain.handle('clipboard:write-office-shapes', (_e, bytes) => {
+    try {
+      if (!(bytes instanceof Uint8Array) || bytes.length < 22 || bytes.length > 256 * 1024 * 1024) {
+        return { ok: false, error: 'invalid package' };
+      }
+      // A zip always starts with a local file header ("PK\x03\x04").
+      if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 3 || bytes[3] !== 4) {
+        return { ok: false, error: 'invalid package' };
+      }
+      clipboard.writeBuffer('Art::GVML ClipFormat', Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length));
+      return { ok: true };
+    } catch (err) {
+      console.error('[mechmark] clipboard:write-office-shapes failed:', err);
+      return { ok: false, error: (err && err.message) || String(err) };
     }
   });
 
@@ -756,7 +828,7 @@ app.whenReady().then(() => {
 
 // Any path that actually quits the app (tray Quit, OS shutdown, etc.) must flip
 // the flag so the main window's close handler stops hiding and lets it close.
-app.on('before-quit', () => { isQuitting = true; });
+app.on('before-quit', () => { isQuitting = true; floatingImages?.dispose(); });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();

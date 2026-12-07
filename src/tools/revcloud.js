@@ -2,23 +2,17 @@
 // Drag a bounding box like rect.js; the outline is drawn as a chain of small
 // outward-bulging arcs ("scalloped" cloud) around the box perimeter instead
 // of a straight rectangle. Structure mirrors rect.js as closely as possible.
+// Optional `o.angle` works as in rect.js (turned-box.js); it is only ever set by
+// turning the whole image to a custom angle, so there is no rotate handle here.
 
 import { dist, distToSegment } from '../geom.js';
 import { snapPoint, drawGuides } from '../snap.js';
+import { center, toLocal, corners, cornerBounds, applyTurn, dragCorner, cornerCursor, addAngle } from '../turned-box.js';
 import * as style from '../style.js';
 
 // Normalized {x,y,w,h} with positive w/h.
 function norm(o) {
   return { x: Math.min(o.x, o.x + o.w), y: Math.min(o.y, o.y + o.h), w: Math.abs(o.w), h: Math.abs(o.h) };
-}
-function corners(o) {
-  const n = norm(o);
-  return [
-    { id: 'nw', x: n.x, y: n.y },
-    { id: 'ne', x: n.x + n.w, y: n.y },
-    { id: 'se', x: n.x + n.w, y: n.y + n.h },
-    { id: 'sw', x: n.x, y: n.y + n.h },
-  ];
 }
 function edges(o) {
   const c = corners(o);
@@ -70,6 +64,7 @@ function cloudPath(ctx, o) {
 function render(ctx, o) {
   const lw = o.style.lineWidth;
   ctx.save();
+  applyTurn(ctx, o);
   cloudPath(ctx, o);
   const fill = style.fillStyleFor(o.style.fillColor, o.style.fillAlpha);
   if (fill) { ctx.fillStyle = fill; ctx.fill(); }
@@ -85,39 +80,49 @@ function render(ctx, o) {
 export const type = {
   draw(ctx, o) { render(ctx, o); },
   bounds(o) {
-    const n = norm(o);
     const pad = Math.abs(o.arc || 22) / 2;
+    if (o.angle) return cornerBounds(o, pad);
+    const n = norm(o);
     return { minX: n.x - pad, minY: n.y - pad, maxX: n.x + n.w + pad, maxY: n.y + n.h + pad };
   },
   hitTest(o, p, env) {
     for (const h of corners(o)) if (dist(h, p) <= env.px(7)) return { part: 'handle', id: h.id };
     const pad = env.px(7) + Math.abs(o.arc || 22) / 2;
     for (const [a, b] of edges(o)) if (distToSegment(p, a, b) <= pad) return { part: 'body' };
-    const n = norm(o);
-    if (p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h) return { part: 'body' };
+    const l = toLocal(o, p);
+    if (Math.abs(l.x) <= Math.abs(o.w) / 2 && Math.abs(l.y) <= Math.abs(o.h) / 2) return { part: 'body' };
     return null;
   },
   handles(o) { return corners(o); },
-  // The fixed corner is picked once per drag (kept in select.js's per-drag
-  // `drag` state), so dragging past the opposite corner flips the box instead
-  // of letting the "fixed" corner drift with the pointer.
+  handleCursor: cornerCursor,
+  // Same corner-resize rule as rect.js (opposite corner stays fixed).
   moveHandle(o, id, p, env, drag) {
-    let fixed = drag?.fixed;
-    if (!fixed) {
-      const opp = { nw: 'se', ne: 'sw', se: 'nw', sw: 'ne' }[id];
-      const c = corners(o).find((h) => h.id === opp);
-      fixed = { x: c.x, y: c.y };
-      if (drag) drag.fixed = fixed;
-    }
-    o.x = fixed.x; o.y = fixed.y; o.w = p.x - fixed.x; o.h = p.y - fixed.y;
+    const { w, h, cx, cy } = dragCorner(o, id, p, drag);
+    o.w = w; o.h = h; o.x = cx - w / 2; o.y = cy - h / 2;
   },
   // Magnetic edge snap while resizing a corner (called by select.js
   // before moveHandle, unless Alt is held) — same convention as rect.js.
   // `sticky` is the caller's hysteresis state (capture/release), round-tripped
   // through select.js's drag object; snapPoint already returns the updated
   // sticky, so just forward it.
-  snapHandle(o, id, p, env, sticky) { return snapPoint(p, env, { excludeId: o.id, sticky }); },
+  // Edge snap is axis-aligned, so it is skipped for a turned cloud.
+  snapHandle(o, id, p, env, sticky) { return o.angle ? { p } : snapPoint(p, env, { excludeId: o.id, sticky }); },
   translate(o, dx, dy) { o.x += dx; o.y += dy; },
+  // Same corner/winding rule as rect.js — the cloud's bulges keep facing out.
+  rotate90(o, R, dir) {
+    // Turned clockwise the (x+w, y) corner becomes the new start, counter-
+    // clockwise the (x, y+h) one; either way w' = -h, h' = -w. Right-then-left
+    // therefore restores the exact original numbers.
+    const s = R(dir > 0 ? { x: o.x + o.w, y: o.y } : { x: o.x, y: o.y + o.h });
+    const w = o.w, h = o.h;
+    o.x = s.x; o.y = s.y; o.w = -h; o.h = -w;
+  },
+  // Any-angle image turn (src/rotate.js): centre follows, the cloud turns along.
+  rotateBy(o, R, theta) {
+    const c = R(center(o));
+    o.x = c.x - o.w / 2; o.y = c.y - o.h / 2;
+    addAngle(o, theta);
+  },
 };
 
 let st = null;
